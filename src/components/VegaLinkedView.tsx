@@ -105,32 +105,38 @@ function ScatterVega({ data, onBrush }: {
       data: { values: data.map((p) => ({ temp: p.temp, yield: p.yield })) },
       params: [{
         name: 'brush',
-        select: { type: 'interval' as const, encodings: ['x', 'y'] as ('x' | 'y')[] },
+        select: 'interval' as const,
       }],
-      layer: [
-        { mark: { type: 'point' as const, size: 14, opacity: 0.6 } },
-        {
-          mark: { type: 'point' as const, size: 14, opacity: 0.9, color: '#e24b4a' },
-          transform: [{ filter: { param: 'brush' } }],
-        },
-      ],
+      // 单 mark + condition 颜色：不要用 layer（第二层 filter 引用同一 brush param
+      // 会让 v6.5.0 把 selection 信号实例化两次，触发 "Duplicate signal name" 崩溃）。
+      mark: { type: 'point' as const, size: 14, opacity: 0.6 },
       encoding: {
         x: { field: 'temp', type: 'quantitative' as const, scale: { domain: X_DOMAIN }, title: '温度' },
         y: { field: 'yield', type: 'quantitative' as const, scale: { domain: Y_DOMAIN }, title: '良率' },
+        color: {
+          condition: { param: 'brush', value: '#e24b4a' },
+          value: '#5f5e5a',
+        },
       },
     };
     const vg = compile(spec as never).spec;
     let view: import('vega').View | null = null;
     vegaEmbed(ref.current, vg, { actions: false }).then((res) => {
       view = res.view;
-      // 监听 brush 信号的 x/y 区间（Vega-Lite 标准信号名 brush_x / brush_y）。
+      // 最简 interval（不带 fields/encodings）：v6.5.0 下这两种写法会生成
+      // 重名信号导致 "Duplicate signal name" 崩溃。默认按所有定量编码生成 brush 信号，
+      // 其值是 { temp: [min,max], yield: [min,max] }（未选中时为 undefined）。
       const signalHandler = (name: string, value: unknown) => {
-        const v = value as { x?: [number, number]; y?: [number, number] } | undefined;
-        if (name === 'brush_x' || name === 'brush_y') handlerRef.current(v ?? null);
+        if (name !== 'brush') return;
+        const v = value as { temp?: [number, number]; yield?: [number, number] } | undefined;
+        if (!v) return;
+        handlerRef.current({
+          x: v.temp as [number, number] | undefined,
+          y: v.yield as [number, number] | undefined,
+        });
       };
       if (view) {
-        view.addSignalListener('brush_x', signalHandler);
-        view.addSignalListener('brush_y', signalHandler);
+        view.addSignalListener('brush', signalHandler);
       }
     });
     return () => { if (view) view.finalize(); };
