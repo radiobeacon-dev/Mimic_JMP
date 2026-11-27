@@ -378,7 +378,7 @@ npm run verify:all          # 全流水线（含 Phase 0 回归）
 
 **验证接入**：`package.json` 新增 `test:datalayer`，并入 `verify:all`；`test_demo_ssr.mjs` 加 DataTable 骨架渲染断言（8/8，SSR 阶段 useEffect 不执行，验证组件挂载与 Worker 导入不炸）。
 
-**仍未做**：Perspective / Vega-Lite 的真实渲染、Graph Builder 拖拽、`.mjmp` 读写。当前表格是原生 HTML table，**不是** Perspective。
+**Vega-Lite 已接入（`src/components/VegaLinkedView.tsx`）**：散点图用 vega-lite `interval` selection 捕获框选区间（监听标准信号 `brush_x`/`brush_y`），回写进 SelectionStore；直方图订阅 store 重算命中分布。SSR 冒烟测试覆盖骨架渲染（9/9）。**仍未做**：Perspective 数据表替换原生 HTML、Graph Builder 拖拽、`.mjmp` 读写。
 
 ### 9.1 为什么缺 MSVC 也能继续（历史背景）
 
@@ -441,7 +441,7 @@ npm run verify:all          # 全流水线（含 Phase 0 回归）
 - ⏳ 桌面窗口仍未在交互式会话显示（`cargo build` exit 0、exe 已产出、
   `tauri dev` 编译/启动链路全通；自动化会话 WebView2 setup `os error 5`，见 §6.2），
   **WebView2 内的 WASM 性能 / S1 变体 / memory64 未实测**。
-- ❌ Perspective 数据表格、Graph Builder 拖拽、`.mjmp` 读写、Vega-Lite 实际渲染均未做
+- ⏳ Vega-Lite 联动散点图已接入（VegaLinkedView：interval selection → store → 直方图）；Perspective 表格、Graph Builder 拖拽、`.mjmp` 读写仍未做
   （vega 依赖已装，但本轮只在 Node 侧验证数据链路）。
 - ❌ 预聚合是**近似**路径，尚未接进产品数据层；精确 union 超标仍是待解决项。
 - ✅ `npm run verify:all` 退出码 0：typecheck / build / Phase 0 39 项 + 许可证 12 项

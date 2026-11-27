@@ -49,6 +49,13 @@ try {
   const dtHtml = renderToString(React.createElement(dtMod.default, { store }));
   check('DataTable 骨架渲染无异常', dtHtml.includes('数据表') && dtHtml.includes('DuckDB-Wasm'),
     `html=${dtHtml.length} 字符`);
+
+  // Vega-Lite 联动视图：验证散点/直方图骨架可渲染（vega-embed 顶层 import 在 Node 下不崩）。
+  const vegaMod = await server.ssrLoadModule('/src/components/VegaLinkedView.tsx');
+  const vegaHtml = renderToString(React.createElement(vegaMod.default, { store }));
+  check('VegaLinkedView 骨架渲染无异常',
+    vegaHtml.includes('Vega-Lite 联动视图') && vegaHtml.includes('demo-svg'),
+    `html=${vegaHtml.length} 字符`);
 } finally {
   await server.close();
 }

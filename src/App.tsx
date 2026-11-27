@@ -4,6 +4,7 @@ import { fetchAppInfo, isTauriRuntime, type AppInfo } from './lib/tauri';
 import { probeRuntime, type RuntimeCapabilities } from './lib/capabilities';
 import { SelectionStore } from './lib/selection';
 import LinkedBrushingDemo from './components/LinkedBrushingDemo';
+import VegaLinkedView from './components/VegaLinkedView';
 import DataTable from './components/DataTable';
 
 const MODULES = [
@@ -114,6 +115,7 @@ export default function App() {
         </section>
 
         <LinkedBrushingDemo store={store} />
+        <VegaLinkedView store={store} />
         <DataTable store={store} />
 
         <section className="card wide">
