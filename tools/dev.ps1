@@ -1,0 +1,158 @@
+<#
+.SYNOPSIS
+  Start the mimic-JMP Tauri 2 desktop GUI (dev mode) in an interactive desktop
+  session, from a plain PowerShell window.
+
+  Handles the three things a bare `npm run tauri dev` needs on this machine:
+    1. cargo / rustc on PATH  (~/.cargo/bin is not always in a fresh shell)
+    2. MSVC x64 environment   (INCLUDE / LIB / LIBPATH / PATH), injected by pure
+       directory enumeration -- no vcvars64.bat, cmd.exe or reg.exe involved
+    3. crate resolution       (pre-warm `cargo build` with the rsproxy mirror,
+       then run offline so the crates.io sparse index never stalls)
+
+.USAGE
+  # In YOUR OWN desktop PowerShell window (Win+R -> powershell):
+  powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1"
+
+  # Verify the native build only (no GUI, no dev server):
+  powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1" -BuildOnly
+
+  # Allow cargo to reach the network (default is offline, all 432 crates cached):
+  powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1" -Online
+
+.NOTES
+  The earlier "os error 5" startup failure was NOT a desktop-session boundary:
+  Tauri's setup calls create_dir_all(%LOCALAPPDATA%\com.mimicjmp.app), which is
+  denied for a freshly built unsigned exe by this host's security policy. The
+  script sets MIMIC_JMP_WEBVIEW_DATA_DIR to a project-local writable folder
+  and copies WebView2Loader.dll beside the exe. Keep this window open; Ctrl+C
+  stops the app.
+#>
+[CmdletBinding()]
+param(
+  [switch] $BuildOnly,
+  [switch] $Online
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+$Tauri = Join-Path $Root 'src-tauri'
+
+function Step([string] $Message) { Write-Host ('[dev] ' + $Message) }
+
+# --- 1. make node / npm / cargo / rustc resolvable --------------------------
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+if (Test-Path $cargoBin) {
+  $env:PATH = $cargoBin + ';' + $env:PATH
+  Step ('cargo bin  = ' + $cargoBin)
+} else {
+  throw ('cargo bin not found: ' + $cargoBin)
+}
+
+$npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+if (-not $npmCmd) {
+  $versions = Join-Path $env:USERPROFILE '.workbuddy\binaries\node\versions'
+  if (Test-Path $versions) {
+    $nodeDir = @(Get-ChildItem $versions -Directory | Sort-Object Name -Descending | Select-Object -First 1)
+    if ($nodeDir.Count -gt 0) {
+      $env:PATH = $nodeDir[0].FullName + ';' + $env:PATH
+      Step ('node bin  = ' + $nodeDir[0].FullName + ' (auto-detected)')
+    }
+  }
+}
+$npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+if (-not $npmCmd) { throw 'npm not found on PATH; install Node.js >= 22.12 or add its folder to PATH.' }
+
+# --- 2. MSVC environment (pure directory enumeration, no reg.exe) -----------
+. (Join-Path $Root 'tools\msvc-env.ps1') -NoExec
+
+# --- 3. project-local cargo mirror (idempotent, gitignored) -----------------
+# `npm run tauri dev` spawns its OWN `cargo run`; that child does NOT inherit
+# a parent `cargo --config` flag. A project-level .cargo/config.toml is the
+# only way to give the child the rsproxy mirror. Kept out of git so CI and
+# other developers still use the default crates.io registry.
+$cargoDir = Join-Path $Tauri '.cargo'
+$cargoCfg = Join-Path $cargoDir 'config.toml'
+if (-not (Test-Path $cargoCfg)) {
+  if (-not (Test-Path $cargoDir)) { New-Item -ItemType Directory -Path $cargoDir -Force | Out-Null }
+  $mirror = Join-Path $Root 'tools\cargo-rsproxy.toml'
+  if (Test-Path $mirror) {
+    Copy-Item $mirror $cargoCfg -Force
+    Step ('generated local cargo mirror: ' + $cargoCfg)
+  }
+}
+
+# --- 3b. pre-warm native build (cargo check does not produce an exe) ------
+$cargo = Join-Path $cargoBin 'cargo.exe'
+$cargoArgs = @('build')
+
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'   # cargo writes progress to stderr
+Push-Location $Tauri
+try {
+  Step 'cargo build (pre-warm native executable) ...'
+  & $cargo @cargoArgs
+  $buildExit = $LASTEXITCODE
+} finally {
+  Pop-Location
+  $ErrorActionPreference = $prevEap
+}
+Step ('cargo build exit = ' + $buildExit)
+if ($buildExit -ne 0) { throw ('cargo build failed, exit ' + $buildExit) }
+
+$exe = Join-Path $Tauri 'target\debug\mimic-jmp.exe'
+if (-not (Test-Path $exe)) { throw ('native exe missing after build: ' + $exe) }
+Step ('native exe  = ' + $exe)
+
+if ($BuildOnly) {
+  Step 'BuildOnly: skipping dev server and GUI.'
+  exit 0
+}
+
+# --- 4a. WebView2 user-data directory ----------------------------------------
+# Tauri defaults to %LOCALAPPDATA%\<identifier>. On hardened Windows hosts
+# (Defender ASR / EDR) a freshly built, unsigned exe is denied when creating
+# ANY directory under C:\Users\<user>\AppData\Local (verified: ERROR_ACCESS_DENIED
+# / os error 5), which makes Tauri's setup panic. Point WebView2 at a writable
+# project-local directory instead. Production installs can leave the variable
+# unset and use Tauri's default once the exe is signed/trusted.
+$wvData = Join-Path $Root '.workbuddy\tmp\webview-data'
+New-Item -ItemType Directory -Path $wvData -Force | Out-Null
+$env:MIMIC_JMP_WEBVIEW_DATA_DIR = $wvData
+Step ('WEBVIEW2 data dir = ' + $wvData)
+
+# --- 4b. WebView2Loader.dll next to the exe ----------------------------------
+# webview2-com-sys copies the loader into target/debug/build/.../out/x64, but
+# `tauri dev`'s `cargo run` needs it beside the exe for the delay-loaded
+# CreateCoreWebView2EnvironmentWithOptions call.
+$loaderRoot = Join-Path $Tauri 'target\debug\build\webview2-com-sys'
+$loaderDst  = Join-Path $Tauri 'target\debug\WebView2Loader.dll'
+if (-not (Test-Path $loaderDst) -and (Test-Path $loaderRoot)) {
+  $loaderSrc = Get-ChildItem $loaderRoot -Recurse -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\out\\x64\\WebView2Loader\.dll$' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($loaderSrc) {
+    Copy-Item $loaderSrc.FullName $loaderDst -Force
+    Step ('copied WebView2Loader.dll -> ' + $loaderDst)
+  }
+}
+
+# --- 4. offline + start Tauri dev -------------------------------------------
+if (-not $Online) {
+  $env:CARGO_NET_OFFLINE = 'true'
+  Step 'CARGO_NET_OFFLINE=true (all dependencies already cached)'
+}
+$env:CARGO_NET_RETRY = '3'
+$env:CARGO_HTTP_TIMEOUT = '60'
+
+Step 'starting Vite (localhost:1420) + Tauri desktop window ...'
+Step 'press Ctrl+C in this window to stop.'
+Push-Location $Root
+try {
+  & npm run tauri dev
+  $devExit = $LASTEXITCODE
+} finally {
+  Pop-Location
+}
+Step ('tauri dev exited, code = ' + $devExit)
+exit $devExit

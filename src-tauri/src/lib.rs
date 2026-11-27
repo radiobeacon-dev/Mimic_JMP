@@ -6,6 +6,7 @@
 mod mjmp;
 
 use serde::Serialize;
+use std::path::PathBuf;
 
 /// 前端 `src/lib/tauri.ts` 中 `AppInfo` 对应的返回结构。
 #[derive(Debug, Serialize)]
@@ -39,10 +40,56 @@ fn app_info() -> AppInfo {
     }
 }
 
+/// Resolve the WebView2 user-data directory.
+///
+/// Tauri defaults to `%LOCALAPPDATA%\<identifier>`, but hardened Windows hosts
+/// (Defender ASR / EDR) can deny a freshly built, unsigned executable from
+/// creating ANY directory under the user profile (ERROR_ACCESS_DENIED / os
+/// error 5). `MIMIC_JMP_WEBVIEW_DATA_DIR` lets a launcher pick a writable
+/// location. If unset, try the exe's own directory; if that is not writable
+/// either (e.g. installed under Program Files), keep Tauri's default.
+fn webview_data_dir() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("MIMIC_JMP_WEBVIEW_DATA_DIR") {
+        let dir = PathBuf::from(raw);
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => return Some(dir),
+            Err(e) => eprintln!("[mimic-jmp] WEBVIEW2 data dir not writable ({:?}): {}", dir, e),
+        }
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        let dir = exe_dir.join("EBWebView");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![app_info])
+        // `create: false` in tauri.conf.json: build the window here so we can
+        // attach a writable WebView2 data directory BEFORE Tauri creates
+        // %LOCALAPPDATA%\com.mimicjmp.app (denied on hardened hosts).
+        .setup(|app| {
+            let cfg = app
+                .config()
+                .app
+                .windows
+                .first()
+                .cloned()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no window config"))?;
+            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?;
+            if let Some(dir) = webview_data_dir() {
+                builder = builder.data_directory(dir);
+            }
+            builder.build()?;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("failed to launch mimic-JMP");
 }

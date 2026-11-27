@@ -23,3 +23,9 @@ src-tauri/gen/schemas/
 
 # 本地工作区记忆/会话数据（非项目交付物，含个人笔记，不入库）
 .workbuddy/
+
+# VS 离线布局 / 便携 MSVC 实验介质（体积大、按机器生成，不入库）
+vslayout/
+
+# 本机 crates.io 镜像配置（tools/dev.ps1 按机器生成；CI 与其他开发者走默认源）
+src-tauri/.cargo/config.toml

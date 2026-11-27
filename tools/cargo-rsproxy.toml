@@ -1,0 +1,18 @@
+# Cargo mirror config used only for local verification on Windows networks
+# where the crates.io sparse index stalls (observed on this machine).
+# Passed via:  cargo --config tools/cargo-rsproxy.toml check
+#
+# This is NOT a project-wide setting: it is opt-in per command, so the normal
+# build/CI still uses the default registry unless explicitly requested.
+
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[registries.rsproxy]
+protocol = "sparse"
+
+[net]
+retry = 3
