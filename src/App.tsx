@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { fetchAppInfo, isTauriRuntime, type AppInfo } from './lib/tauri';
 import { probeRuntime, type RuntimeCapabilities } from './lib/capabilities';
+import { SelectionStore } from './lib/selection';
 import LinkedBrushingDemo from './components/LinkedBrushingDemo';
+import DataTable from './components/DataTable';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / XLSX / Parquet → DuckDB-Wasm', state: '待实现' },
@@ -36,6 +38,7 @@ function BoolBadge({ ok, text }: { ok: boolean; text: string }) {
 
 export default function App() {
   const tauri = isTauriRuntime();
+  const store = useMemo(() => new SelectionStore(), []);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [caps, setCaps] = useState<RuntimeCapabilities | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -101,8 +104,8 @@ export default function App() {
               <Row label="WebView2 (UA 提示)" value={caps.webView2Hint ? 'Chromium/Edge 内核' : '未检出（浏览器预览时正常）'} />
               <p className="hint">
                 这是能力探测，不是 S5 验收。S5 已在 Node / DuckDB-Wasm 侧实测
-                （100 万行 · 3 视图 · p95 50.8ms &lt; 100ms）；但真实 WebView2 窗口内的
-                实测仍需补齐 MSVC Build Tools 后进行，不能直接把桌面性能当作已验证。
+                （100 万行 · 3 视图 · p95 50.8ms &lt; 100ms）；真实 WebView2 窗口内的
+                实测在 <code>tauri dev</code> 启动后进行，不能直接把 Node 侧性能当作桌面已验证。
               </p>
             </>
           ) : (
@@ -110,16 +113,17 @@ export default function App() {
           )}
         </section>
 
-        <LinkedBrushingDemo />
+        <LinkedBrushingDemo store={store} />
+        <DataTable store={store} />
 
         <section className="card wide">
-          <h2>环境阻塞项</h2>
-          <p className="warning">
-            Rust 工具链已安装，但本机<strong>缺少 Microsoft C++ Build Tools（MSVC + Windows SDK）</strong>。
-            Tauri v2 官方将其列为 Windows 开发的必需前置依赖；WebView2 运行时已存在，无需再装。
-            在补齐前，<code>cargo build</code> / <code>tauri dev</code> 的链接阶段会失败，
-            <code>cargo check</code> 也会因 build script 需要 linker 而失败；
-            但 <code>cargo fetch</code>、前端构建与 Phase 0 回归均可正常验证。
+          <h2>环境状态 <span className="note">MSVC 硬阻塞已解除</span></h2>
+          <p className="hint">
+            本机已安装 VS 2022 Build Tools（MSVC 14.44.35207 + Windows SDK 10.0.26100.0）
+            与 WebView2 Runtime；<code>rustc → link.exe</code> 链接探针通过，
+            <code>cargo check</code>（432 crate）exit 0，<code>npm run verify:all</code> 全绿。
+            桌面窗口请在交互式会话用 <code>tools\dev.ps1</code> 或 <code>npm run tauri dev</code> 启动；
+            浏览器预览（<code>npm run dev</code>）不含 Rust 侧 IPC，属正常降级。
           </p>
         </section>
 

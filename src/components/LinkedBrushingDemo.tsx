@@ -4,7 +4,7 @@
 // 与 S5 基准共用同一份 src/lib/selection.ts，因此这里显示的 SQL 谓词
 // 就是 DuckDB 数据层真正会执行的条件。
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { SelectionStore, matchesSelection, type ResolveMode } from '../lib/selection';
+import { matchesSelection, type ResolveMode, type SelectionStore } from '../lib/selection';
 import { makeDemoData, buildHistogram, X_DOMAIN, Y_DOMAIN } from '../lib/demoData';
 import { S5_RESULT } from '../lib/s5Result';
 
@@ -31,9 +31,13 @@ function localPoint(e: MouseEvent<SVGSVGElement>): { x: number; y: number } {
 
 const MODES: ResolveMode[] = ['global', 'union', 'intersect'];
 
-export default function LinkedBrushingDemo() {
+interface Props {
+  /** 由 App 层创建并共享的全局 selection store（散点/数据表订阅同一个）。 */
+  store: SelectionStore;
+}
+
+export default function LinkedBrushingDemo({ store }: Props) {
   const data = useMemo(() => makeDemoData(1600), []);
-  const store = useMemo(() => new SelectionStore(), []);
   const [snap, setSnap] = useState(() => store.getSnapshot());
   const [drag, setDrag] = useState<DragState | null>(null);
   const brushSeq = useRef(0);

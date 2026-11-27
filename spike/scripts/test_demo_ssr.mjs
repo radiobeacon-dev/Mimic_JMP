@@ -27,9 +27,12 @@ const server = await createServer({
   appType: 'custom',
   logLevel: 'error',
 });
+// SelectionStore 只依赖标准库；SSR 场景下 new 一个即可传入组件。
+const { SelectionStore } = await server.ssrLoadModule('/src/lib/selection.ts');
+const store = new SelectionStore();
 try {
   const mod = await server.ssrLoadModule('/src/components/LinkedBrushingDemo.tsx');
-  const html = renderToString(React.createElement(mod.default));
+  const html = renderToString(React.createElement(mod.default, { store }));
   const circles = (html.match(/<circle/g) || []).length;
   const bars = (html.match(/class="bar/g) || []).length;
   check('组件渲染无异常', html.length > 1000, `html=${html.length} 字符`);
@@ -40,6 +43,12 @@ try {
     html.includes('>global<') && html.includes('>union<') && html.includes('>intersect<'));
   check('显示编译谓词（初始为全量）', html.includes('无筛选'));
   check('显示 S5 基准结论', html.includes('S5 百万行基准') && html.includes('GO'));
+
+  // 数据表组件：SSR 阶段 useEffect 不执行，只验证骨架可渲染、Worker 导入不炸。
+  const dtMod = await server.ssrLoadModule('/src/components/DataTable.tsx');
+  const dtHtml = renderToString(React.createElement(dtMod.default, { store }));
+  check('DataTable 骨架渲染无异常', dtHtml.includes('数据表') && dtHtml.includes('DuckDB-Wasm'),
+    `html=${dtHtml.length} 字符`);
 } finally {
   await server.close();
 }

@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// 浏览器端 DuckDB-Wasm 数据层：AsyncDuckDB + Web Worker + 零外网。
+// 对应架构原则 ①「数据不进 WASM」：表格数据常驻 DuckDB（WASM），React 只接收
+// 查询结果的轻量 JSON，绕开 WASM 4GB 上限。
+//
+// 资源通过 Vite 的 `?worker` / `?url` 导入，构建期由 Vite 打包进 dist/assets，
+// 运行时**不联网**（Phase 0「运行时禁止联网装包」红线的 Web 版本）。
+// mvp bundle 即可满足 S5 的全部查询；coi（跨域隔离）变体留给多线程场景。
+
+import * as duckdb from '@duckdb/duckdb-wasm';
+import DuckDBWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?worker';
+import duckdbWasmUrl from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
+
+/** 浏览器 AsyncDuckDB 连接句柄（异步 query 返回 Arrow Table）。 */
+export interface BrowserDuckDb {
+  conn: duckdb.AsyncDuckDBConnection;
+  /** 实例化耗时（毫秒），仅供首屏诊断。 */
+  instantiateMs: number;
+  close(): Promise<void>;
+}
+
+let singleton: BrowserDuckDb | null = null;
+
+/**
+ * 惰性创建（并复用）浏览器 DuckDB 实例。同一时刻只应存在一个 ——
+ * 它是全局数据层，所有视图共享。重复调用返回已建好的单例。
+ */
+export async function getBrowserDuckDb(): Promise<BrowserDuckDb> {
+  if (singleton) return singleton;
+  const t0 = performance.now();
+
+  // mvp bundle + 本机 worker，零外网。Vite `?worker` 导入产出一个 Worker 构造器。
+  const worker = new DuckDBWorker();
+  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
+  await db.instantiate(duckdbWasmUrl);
+  const conn = await db.connect();
+  const instantiateMs = performance.now() - t0;
+
+  singleton = {
+    conn,
+    instantiateMs,
+    close: async () => {
+      await conn.close();
+      await db.terminate();
+      await worker.terminate();
+      singleton = null;
+    },
+  };
+  return singleton;
+}
