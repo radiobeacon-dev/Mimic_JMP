@@ -17,6 +17,8 @@ import { makeDemoData } from './demoData';
 /** 浏览器 AsyncDuckDB 连接句柄（异步 query 返回 Arrow Table）。 */
 export interface BrowserDuckDb {
   conn: duckdb.AsyncDuckDBConnection;
+  /** AsyncDuckDB 实例（供 registerFileText / registerFileBuffer，数据导入用）。 */
+  db: duckdb.AsyncDuckDB;
   /** 实例化耗时（毫秒），仅供首屏诊断。 */
   instantiateMs: number;
   close(): Promise<void>;
@@ -63,6 +65,7 @@ export async function getBrowserDuckDb(): Promise<BrowserDuckDb> {
 
   singleton = {
     conn,
+    db,
     instantiateMs,
     close: async () => {
       await conn.close();
