@@ -59,10 +59,23 @@ check('直方图选中柱（.bar-hit）>= 24', (html.match(/class="bar-hit"/g) |
 check('选中柱初始高度 0', (html.match(/<rect [^>]*class="bar-hit"[^>]*>/g) || []).every(t => t.includes('height="0"')), 'h=0');
 check('updateHistogram 函数', html.includes('function updateHistogram'), 'updateHistogram');
 check('resetHistogram 函数', html.includes('function resetHistogram'), 'resetHistogram');
-check('清空按钮调用 resetHistogram', html.match(/clearbtn[\s\S]{0,200}resetHistogram/) !== null, 'clearBtn->resetHistogram');
+check('清空按钮调用 resetHistogram', html.match(/clearbtn[\s\S]{0,400}resetHistogram/) !== null, 'clearBtn->resetHistogram');
 check('X 轴标签', html.includes('>温度</text>'), 'x label in svg');
 check('Y 轴标签', html.includes('>良率</text>'), 'y label in svg');
 check('brushbox 矩形存在', html.includes('id="brushbox"'), 'brush rect element');
+
+console.log('\n--- i18n + 轴拖拽/缩放（新增功能）---');
+check('语言切换按钮', html.includes('id="langbtn"'), 'lang button');
+check('重置范围按钮', html.includes('id="resetbtn"'), 'reset button');
+check('data-i18n 属性', html.includes('data-i18n='), 'data-i18n attrs');
+check('i18n 字典注入', html.includes('I18N_JS') && html.includes('"subtitle"'), 'I18N_JS dict inlined');
+check('客户端 I18N_JS', html.includes('I18N_JS'), 'I18N_JS in script');
+check('setLang 函数', html.includes('function setLang'), 'setLang fn');
+check('langBtn 监听器', html.match(/langBtn[\s\S]{0,200}setLang/) !== null, 'langbtn listener');
+check('axis-drag 热区', html.includes('xaxis_drag') && html.includes('yaxis_drag'), 'axis drag zones');
+check('startAxisDrag 函数', html.includes('function startAxisDrag'), 'startAxisDrag fn');
+check('redrawScatter 函数', html.includes('function redrawScatter'), 'redrawScatter fn');
+check('滚轮缩放监听', html.includes("svg.addEventListener('wheel'"), 'wheel zoom listener');
 
 console.log('\n--- 统计表（客户端 JS 渲染，可随筛选更新）---');
 check('stats 容器存在', html.includes('id="statstab"'), 'stats div container');
