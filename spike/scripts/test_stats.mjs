@@ -9,7 +9,7 @@ import {
   createAndLoad,
 } from '../../src/lib/dataLayer.ts';
 import { SelectionStore } from '../../src/lib/selection.ts';
-import { describeColumn, fitYByX, correlationMatrix } from '../../src/lib/stats.ts';
+import { describeColumn, fitYByX, correlationMatrix, fdistribQuantile } from '../../src/lib/stats.ts';
 
 const require = createRequire(import.meta.url);
 const distDir = path.dirname(require.resolve('@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm'));
@@ -160,6 +160,31 @@ console.log('\n=== 相关矩阵（含 NULL、selection 联动）===\n');
   const r = await fitYByX(conn, 'corr_t', 'y', 'x', store, { x: 'x', y: 'y' });
   check('空命中 → n=0 groups=0', r.n === 0 && r.groups === 0);
   check('空命中 → f/t 均 null', r.f === null && r.t === null);
+}
+
+// F 分布分位点（fdistribQuantile）
+console.log('\n=== F 分布分位点（ANOVA 显著性判定）===\n');
+{
+  // 手算 / 教科书标准值：
+  // F_{0.95}(2, 6) ≈ 5.1433（两因素，df_b=2, df_w=6，经典 ANOVA 临界值）
+  // F_{0.95}(1, 10) ≈ 4.9646
+  // F_{0.95}(3, 20) ≈ 3.0984
+  // F_{0.95}(5, 100) ≈ 2.3050
+  check('F(2,6, 0.05) ≈ 5.143', approx(fdistribQuantile(2, 6, 0.05), 5.1433, 1e-3), `got ${fdistribQuantile(2, 6, 0.05)}`);
+  check('F(1,10, 0.05) ≈ 4.965', approx(fdistribQuantile(1, 10, 0.05), 4.9646, 1e-3), `got ${fdistribQuantile(1, 10, 0.05)}`);
+  check('F(3,20, 0.05) ≈ 3.098', approx(fdistribQuantile(3, 20, 0.05), 3.0984, 1e-3), `got ${fdistribQuantile(3, 20, 0.05)}`);
+  check('F(5,100, 0.05) ≈ 2.305', approx(fdistribQuantile(5, 100, 0.05), 2.3050, 1e-3), `got ${fdistribQuantile(5, 100, 0.05)}`);
+
+  // 无效自由度
+  check('F(0,6, 0.05) = null', fdistribQuantile(0, 6) === null);
+  check('F(2,-1, 0.05) = null', fdistribQuantile(2, -1) === null);
+
+  // 与 ANOVA 结合验证：上面的 F=27 远超 F(2,6) 临界值 5.14 → 显著
+  const fCrit = fdistribQuantile(2, 6, 0.05);
+  check('F=27 > F_crit(2,6) → 显著', fCrit !== null && 27 > fCrit);
+  // t 检验场景：t=-3.873, t²=15 → F(1,4)=15；F_crit(1,4)=7.709 → 显著
+  const fCrit14 = fdistribQuantile(1, 4, 0.05);
+  check('F=15 > F_crit(1,4) → 显著', fCrit14 !== null && 15 > fCrit14, `F_crit(1,4)=${fCrit14}`);
 }
 
 console.log(`\n=== stats 内核: ${pass} 通过 / ${fail} 失败 / 共 ${pass + fail} ===`);

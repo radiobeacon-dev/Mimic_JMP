@@ -291,3 +291,87 @@ export async function correlationMatrix(
 
   return { columns: named, matrix, n };
 }
+
+// ---------------------------------------------------------------------------
+// F 分布分位点（ANOVA 显著性判定用）—— 纯 TS 数值实现，可被 Node 单测覆盖
+// ---------------------------------------------------------------------------
+
+/**
+ * F 分布右尾 α 分位点 F_{1-α}(df1, df2)（即常用 α=0.05 的临界值）。
+ * ANOVA：F > 临界值 → 组间差异显著。
+ * 解 I_x(df1/2, df2/2) = 1-α 的 x（正则化不完全贝塔函数），F = (df2/df1)·x/(1-x)。
+ * 纯 TS 实现（不依赖浏览器 / R），手算基准交叉验证见 test_stats.mjs。
+ */
+export function fdistribQuantile(df1: number, df2: number, alpha = 0.05): number | null {
+  if (!(df1 > 0) || !(df2 > 0)) return null;
+  const target = 1 - alpha; // 左尾累积概率
+  let lo = 0;
+  let hi = 1;
+  // I_x 随 x 单调递增，二分求解
+  for (let it = 0; it < 200; it++) {
+    const mid = (lo + hi) / 2;
+    const p = betainc(df1 / 2, df2 / 2, mid);
+    if (p < target) lo = mid; else hi = mid;
+  }
+  const x = (lo + hi) / 2;
+  if (x >= 1 || x <= 0) return null;
+  return (df2 / df1) * (x / (1 - x));
+}
+
+/** 正则化不完全贝塔函数 I_x(a,b) —— 连分数展开（Numerical Recipes betacf）。 */
+function betainc(a: number, b: number, x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const lbeta = logGamma(a + b) - logGamma(a) - logGamma(b);
+  const front = Math.exp(Math.log(x) * a + Math.log(1 - x) * b + lbeta);
+  // x < (a+1)/(a+b+2) 时直接展开收敛快，否则用对称关系 I_x(a,b)=1-I_{1-x}(b,a)
+  const useDirect = x < (a + 1) / (a + b + 2);
+  const cf = betacf(useDirect ? a : b, useDirect ? b : a, useDirect ? x : 1 - x);
+  const val = useDirect ? (front * cf) / a : 1 - (front * cf) / b;
+  return Math.min(1, Math.max(0, val));
+}
+
+function betacf(a: number, b: number, x: number): number {
+  const MAXIT = 300;
+  const EPS = 3e-16;
+  const FPMIN = 1e-300;
+  const qab = a + b;
+  const qap = a + 1;
+  const qam = a - 1;
+  let c = 1;
+  let d = 1 - (qab * x) / qap;
+  if (Math.abs(d) < FPMIN) d = FPMIN;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= MAXIT; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    h *= d * c;
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < EPS) break;
+  }
+  return h;
+}
+
+/** log Γ(z) —— Lanczos 逼近。 */
+export function logGamma(z: number): number {
+  const g = [676.5203681218851, -1259.1392167224028, 771.32342877765313,
+    -176.61502916214059, 12.507343278686905, -0.13857109526572012,
+    9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (z < 0.5) {
+    return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  }
+  z -= 1;
+  let x = 0.99999999999980993;
+  for (let i = 0; i < g.length; i++) x += g[i] / (z + i + 1);
+  const t = z + g.length - 0.5;
+  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
+}
