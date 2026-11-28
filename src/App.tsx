@@ -97,9 +97,15 @@ export default function App() {
             <>
               <div className="badges">
                 <BoolBadge ok={caps.wasm} text="WebAssembly" />
+                <BoolBadge ok={caps.memory64} text="memory64" />
                 <BoolBadge ok={caps.sharedArrayBuffer} text="SharedArrayBuffer" />
                 <BoolBadge ok={caps.crossOriginIsolated} text="crossOriginIsolated" />
                 <BoolBadge ok={caps.webgl2} text="WebGL2" />
+              </div>
+              <div className="badges">
+                <BoolBadge ok={caps.bulkMemory} text="bulk-memory" />
+                <BoolBadge ok={caps.simd} text="SIMD" />
+                <BoolBadge ok={caps.multiValue} text="multi-value" />
               </div>
               <Row label="最小 WASM 模块编译" value={caps.wasmCompileMs === null ? '不可用' : `${caps.wasmCompileMs} ms`} />
               <Row label="WebView2 (UA 提示)" value={caps.webView2Hint ? 'Chromium/Edge 内核' : '未检出（浏览器预览时正常）'} />

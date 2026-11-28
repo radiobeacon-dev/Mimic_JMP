@@ -20,6 +20,10 @@
   # Allow cargo to reach the network (default is offline, all 432 crates cached):
   powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1" -Online
 
+  # Expose a DevTools/CDP endpoint on the real WebView2 window (S1 实测用)：
+  #   Playwright can connect to ws://127.0.0.1:9222 and drive the window.
+  powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1" -CDP
+
 .NOTES
   The earlier "os error 5" startup failure was NOT a desktop-session boundary:
   Tauri's setup calls create_dir_all(%LOCALAPPDATA%\com.mimicjmp.app), which is
@@ -31,7 +35,10 @@
 [CmdletBinding()]
 param(
   [switch] $BuildOnly,
-  [switch] $Online
+  [switch] $Online,
+  # 暴露 DevTools/CDP 端口（S1 WebView2 变体实测用）。默认 9222，仅按需开启。
+  [switch] $CDP,
+  [int] $CDPPort = 9222
 )
 
 $ErrorActionPreference = 'Stop'
@@ -144,6 +151,17 @@ if (-not $Online) {
 }
 $env:CARGO_NET_RETRY = '3'
 $env:CARGO_HTTP_TIMEOUT = '60'
+
+if ($CDP) {
+  # WebView2 官方尊重 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 传递 Chromium 启动参数。
+  # 加 --remote-debugging-port=<port> 后，DevTools/CDP 端点开在 ws://127.0.0.1:<port>，
+  # Playwright 可连真实 WebView2 窗口驱动它（S1 变体实测用，按需开启，勿在生产安装用）。
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$CDPPort"
+  Step "CDP on: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+  Step "  -> Playwright CDP: http://127.0.0.1:$CDPPort/json/version"
+} else {
+  Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+}
 
 Step 'starting Vite (localhost:1420) + Tauri desktop window ...'
 Step 'press Ctrl+C in this window to stop.'
