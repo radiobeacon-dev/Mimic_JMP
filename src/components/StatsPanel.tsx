@@ -8,24 +8,12 @@
 // 与 DataTable 的 demo_runs 完全解耦 —— 两者各自建表互不干扰，但共享同一
 // selection store（架构原则 ②）。
 import { useEffect, useMemo, useState } from 'react';
-import { getBrowserDuckDb } from '../lib/duckdbBrowser';
-import { createAndLoad, type ColumnDef } from '../lib/dataLayer';
-import { makeDemoData, type DemoPoint } from '../lib/demoData';
+import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
 import { describeColumn, fitYByX, correlationMatrix, fdistribQuantile, type DescribeStats, type FitYByXResult, type CorrelationResult } from '../lib/stats';
 import { type SelectionStore, type SelectionSnapshot } from '../lib/selection';
 
-const TABLE = 'stats_runs';
-const COLS: ColumnDef[] = [
-  { name: 'id', type: 'INTEGER' },
-  { name: 'temp', type: 'DOUBLE' },
-  { name: 'yield', type: 'DOUBLE' },
-  { name: 'tool', type: 'INTEGER' },
-];
+const TABLE = 'demo_runs';
 const COLUMN_MAP = { x: 'temp', y: 'yield' };
-
-function rowsFromDemo(data: DemoPoint[]) {
-  return data.map((p) => [p.id, p.temp, p.yield, p.tool]);
-}
 
 function fmt(v: number | null, digits = 3): string {
   if (v === null || !Number.isFinite(v)) return '—';
@@ -52,8 +40,7 @@ export default function StatsPanel({ store }: Props) {
     (async () => {
       try {
         setStatus('loading');
-        const ddb = await getBrowserDuckDb();
-        await createAndLoad(ddb.conn, TABLE, COLS, rowsFromDemo(makeDemoData(2000)));
+        await ensureDemoTable();
         if (cancelled) return;
         setStatus('ready');
       } catch (e) {

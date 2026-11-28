@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const AUTO_SERVER = process.argv.includes('--auto-server');
-const URL = 'http://localhost:1420';
+// 用 127.0.0.1 而非 localhost：Windows 下 localhost 可能解析为 IPv6 ::1，
+// 而 Vite 只监听 IPv4 127.0.0.1，会报 ERR_CONNECTION_REFUSED（偶发失败的根因）。
+const URL = 'http://127.0.0.1:1420';
 
 // 跨平台浏览器探测：优先 EDGE_PATH，其次按常见安装位置找。找不到时让 launch 失败并提示。
 const CANDIDATES = [

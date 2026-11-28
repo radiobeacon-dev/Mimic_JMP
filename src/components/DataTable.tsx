@@ -4,9 +4,8 @@
 // 对应 Phase 1「数据表联动高亮」—— 散点框选后，表格只显示命中的行，
 // 且共享同一个 selection store（架构原则 ②）。
 import { useEffect, useMemo, useState } from 'react';
-import { getBrowserDuckDb } from '../lib/duckdbBrowser';
-import { createAndLoad, describeTable, queryWithSelection, type QueryResult } from '../lib/dataLayer';
-import { makeDemoData, type DemoPoint } from '../lib/demoData';
+import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
+import { describeTable, queryWithSelection, type QueryResult } from '../lib/dataLayer';
 import { type SelectionStore, type SelectionSnapshot } from '../lib/selection';
 
 const TABLE = 'demo_runs';
@@ -20,10 +19,6 @@ const COLS: { key: string; label: string; align?: 'right' }[] = [
 ];
 
 const MAX_ROWS = 100;
-
-function rowsFromDemo(data: DemoPoint[]): (number | null)[][] {
-  return data.map((p) => [p.id, Math.round(p.temp * 100) / 100, Math.round(p.yield * 100) / 100, p.tool]);
-}
 
 interface Props {
   store: SelectionStore;
@@ -46,19 +41,7 @@ export default function DataTable({ store }: Props) {
       try {
         setStatus('loading');
         const ddb = await getBrowserDuckDb();
-        const data = makeDemoData(2000);
-        await createAndLoad(
-          ddb.conn,
-          TABLE,
-          [
-            { name: 'id', type: 'INTEGER' },
-            { name: 'temp', type: 'DOUBLE' },
-            { name: 'yield', type: 'DOUBLE' },
-            { name: 'tool', type: 'INTEGER' },
-          ],
-          rowsFromDemo(data),
-          { dropFirst: true },
-        );
+        await ensureDemoTable();
         const schema = await describeTable(ddb.conn, TABLE);
         if (cancelled) return;
         setTotalRows(schema.numRows);

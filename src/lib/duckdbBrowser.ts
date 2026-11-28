@@ -11,6 +11,8 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import DuckDBWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?worker';
 import duckdbWasmUrl from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
+import { createAndLoad } from './dataLayer';
+import { makeDemoData } from './demoData';
 
 /** 浏览器 AsyncDuckDB 连接句柄（异步 query 返回 Arrow Table）。 */
 export interface BrowserDuckDb {
@@ -21,6 +23,28 @@ export interface BrowserDuckDb {
 }
 
 let singleton: BrowserDuckDb | null = null;
+
+/** demo_runs 表建表 in-flight promise：防并发重复建表（触发 DuckDB worker `_setThrew`）。 */
+let demoTablePromise: Promise<void> | null = null;
+
+/**
+ * 共享 demo_runs 表初始化：DataTable 与 StatsPanel 复用同一张表，
+ * 避免并发 createAndLoad 到同一 conn（DuckDB worker 冲突 → `_setThrew`）。
+ */
+export async function ensureDemoTable(): Promise<void> {
+  if (!singleton) throw new Error('DuckDB not initialized');
+  if (demoTablePromise) return demoTablePromise;
+  demoTablePromise = (async () => {
+    const rows = makeDemoData(2000).map((p) => [p.id, p.temp, p.yield, p.tool]);
+    await createAndLoad(singleton!.conn, 'demo_runs', [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'temp', type: 'DOUBLE' },
+      { name: 'yield', type: 'DOUBLE' },
+      { name: 'tool', type: 'INTEGER' },
+    ], rows);
+  })();
+  return demoTablePromise;
+}
 
 /**
  * 惰性创建（并复用）浏览器 DuckDB 实例。同一时刻只应存在一个 ——

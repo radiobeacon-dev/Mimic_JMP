@@ -182,7 +182,10 @@ export default function GraphBuilder({ store }: Props) {
   const [snap, setSnap] = useState<SelectionSnapshot>(() => store.getSnapshot());
   useEffect(() => store.subscribe(setSnap), [store]);
 
-  const [dragVar, setDragVar] = useState<GraphVariable | null>(null);
+  // 拖拽变量用 ref 而非 state：HTML5 dragstart→drop 可能在同一事件循环内连续触发
+  // （尤其 e2e JS 派发时），React 状态更新未 flush 前 drop 会读到旧值（null），
+  // 导致槽位被误清空。ref 同步读写，真实拖拽与测试派发都稳定。
+  const dragVarRef = useRef<GraphVariable | null>(null);
   const [dragOver, setDragOver] = useState<SlotId | null>(null);
 
   // 图表类型变化时自动调整槽位：切换直方/点串清空 Y，切换箱线交换 X/Y 语义
@@ -205,7 +208,7 @@ export default function GraphBuilder({ store }: Props) {
   };
 
   const dropVar = (slot: SlotId, v: GraphVariable | null) => {
-    if (!v) return;
+    // v 为 null 表示「点击清除」；拖拽时 v 必非空。两种都更新槽位。
     setSlots((prev) => ({ ...prev, [slot]: v }));
   };
 
@@ -278,8 +281,8 @@ export default function GraphBuilder({ store }: Props) {
               key={v.field}
               className="gb-var"
               draggable
-              onDragStart={() => setDragVar(v)}
-              onDragEnd={() => setDragVar(null)}
+              onDragStart={() => { dragVarRef.current = v; }}
+              onDragEnd={() => { dragVarRef.current = null; }}
             >
               <span className={`gb-var-type ${v.categorical ? 'cat' : 'num'}`}>{v.categorical ? '类别' : '数值'}</span>
               <span>{v.label}</span>
@@ -299,7 +302,7 @@ export default function GraphBuilder({ store }: Props) {
                   className={`gb-slot ${dragOver === id ? 'over' : ''} ${v ? 'filled' : ''}`}
                   onDragOver={(e) => { e.preventDefault(); setDragOver(id); }}
                   onDragLeave={() => setDragOver(null)}
-                  onDrop={(e) => { e.preventDefault(); setDragOver(null); dropVar(id, dragVar); }}
+                  onDrop={(e) => { e.preventDefault(); setDragOver(null); dropVar(id, dragVarRef.current); }}
                   onClick={() => { if (v) dropVar(id, null); }}
                   title={v ? `${v.label}（点击清除）` : SLOT_LABELS[id]}
                 >
