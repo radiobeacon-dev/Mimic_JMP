@@ -12,6 +12,7 @@ import GraphBuilder from './components/GraphBuilder';
 import ReportExport from './components/ReportExport';
 import DataImportPanel from './components/DataImportPanel';
 import DataCleanPanel from './components/DataCleanPanel';
+import ProfilerPanel from './components/ProfilerPanel';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / Parquet → DuckDB-Wasm', state: '内核+UI 已实现' },
@@ -19,7 +20,7 @@ const MODULES = [
   { name: 'Graph Builder', phase: 'Phase 1', desc: '拖拽变量槽位 → Vega-Lite 即时出图', state: '内核+UI 已实现' },
   { name: 'Linked Brushing', phase: 'Phase 1', desc: '全局单一 selection store，跨视图联动', state: '内核已验证' },
   { name: 'Distribution / Fit Y by X', phase: 'Phase 1', desc: '描述统计、t 检验、ANOVA、卡方', state: '内核+UI 已实现' },
-  { name: 'Profiler（单响应）', phase: 'Phase 1', desc: 'lm() 拟合后拖滑块看预测响应', state: '待实现' },
+  { name: 'Profiler（单响应）', phase: 'Phase 1', desc: 'JS 最小二乘二阶拟合 + 滑块看预测响应（含 95% PI）', state: '内核+UI 已实现' },
   { name: '.mjmp 单文件', phase: 'Phase 1', desc: 'ZIP 容器：数据 + 分析规格 + 结果 + 布局', state: '内核+UI 已实现' },
   { name: '导出 HTML 报告', phase: 'Phase 1', desc: '自包含交互式报告，无需装软件查看筛选', state: '内核+UI 已实现' },
   { name: 'DOE 设计向导', phase: 'Phase 2', desc: 'FrF2 / rsm / AlgDesign', state: '依赖已验证' },
@@ -133,6 +134,7 @@ export default function App() {
         <DataTable store={store} />
         <DataImportPanel />
         <DataCleanPanel />
+        <ProfilerPanel />
         <GraphBuilder store={store} />
         <StatsPanel store={store} />
         <MjmpPanel store={store} />

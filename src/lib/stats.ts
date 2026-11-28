@@ -319,7 +319,7 @@ export function fdistribQuantile(df1: number, df2: number, alpha = 0.05): number
 }
 
 /** 正则化不完全贝塔函数 I_x(a,b) —— 连分数展开（Numerical Recipes betacf）。 */
-function betainc(a: number, b: number, x: number): number {
+export function betainc(a: number, b: number, x: number): number {
   if (x <= 0) return 0;
   if (x >= 1) return 1;
   const lbeta = logGamma(a + b) - logGamma(a) - logGamma(b);
