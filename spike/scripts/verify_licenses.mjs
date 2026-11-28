@@ -16,6 +16,7 @@ import {
 } from './license_policy.mjs';
 import { verifyDeployment, CLA_VERSION } from './cla_policy.mjs';
 import { verifyLicenseTexts } from './license_texts.mjs';
+import { buildAppLock, APP_LOCK_PATH, APP_POLICY } from './gen_app_deps.mjs';
 
 const lockOnly = process.argv.includes('--lock-only');
 const t0 = Date.now();
@@ -206,6 +207,57 @@ if (!c1) {
     cla.ok
       ? `CLA v${CLA_VERSION}，${cla.signatureCount} 条签署记录，判定自测 ${cla.selfTest.passed}/${cla.selfTest.total}`
       : cla.problems.join('；'));
+
+  // C13 — 应用壳依赖（Rust crate + npm）许可证清单（DEVELOPMENT_PLAN §9 第 4 项）
+  // 与预置 R 包（packages.lock，C1-C9）互补：覆盖真正打进同一二进制的 app 依赖。
+  // full 模式：从本地实物（Cargo.lock + cargo 缓存 .crate + package-lock.json）重建并 diff；
+  // lock-only（CI 无 cargo 缓存）：只校验已提交 lock 的内部一致性 + npm 重建。
+  const appProblems = [];
+  let appOnDisk = null;
+  try {
+    appOnDisk = existsSync(APP_LOCK_PATH) ? JSON.parse(readFileSync(APP_LOCK_PATH, 'utf8')) : null;
+  } catch (e) { appProblems.push(`lock 解析失败: ${String(e?.message || e)}`); }
+  if (!appOnDisk) {
+    if (!appProblems.length) appProblems.push('app-dependencies.lock 缺失');
+    record('C13 应用壳依赖清单（Rust crate + npm）许可证登记', false, appProblems.join('；'));
+  } else {
+    const rustPkgs = appOnDisk.rust || [];
+    const npmPkgs = appOnDisk.npm || [];
+    const all = [...rustPkgs, ...npmPkgs];
+    // 摘要自洽
+    const byClass = {};
+    for (const p of all) byClass[p.licenseClass] = (byClass[p.licenseClass] || 0) + 1;
+    if (appOnDisk.summary?.total !== all.length) appProblems.push('summary.total 与 packages 数不符');
+    if (appOnDisk.summary?.rustCount !== rustPkgs.length) appProblems.push('summary.rustCount 不符');
+    if (appOnDisk.summary?.npmCount !== npmPkgs.length) appProblems.push('summary.npmCount 不符');
+    if (firstDiff(appOnDisk.summary?.byClass, byClass)) appProblems.push('summary.byClass 与 packages 重算不符');
+    // 类别白名单（app 依赖与自有代码同二进制，须全宽松）
+    for (const p of all) {
+      if (!APP_POLICY.allowedClasses.includes(p.licenseClass))
+        appProblems.push(`${p.ecosystem}:${p.name}: 类别 ${p.licenseClass} 不在白名单`);
+      if (p.requiresManualReview && !p.licenseOverride)
+        appProblems.push(`${p.ecosystem}:${p.name}: ${p.license} 需人工复核（未登记 override）`);
+      // 已复核项必须证据完整（对齐 R 包 C7 的 override 断言）
+      if (p.licenseOverride && (!p.licenseOverride.evidence || !p.licenseOverride.reviewedAt))
+        appProblems.push(`${p.ecosystem}:${p.name}: 复核证据 / 日期缺失`);
+    }
+    // full 模式额外做实物重建 diff（CI 无 cargo 缓存，跳过 rust 重建）
+    if (!lockOnly) {
+      let rebuilt = null;
+      try { rebuilt = buildAppLock(); }
+      catch (e) { appProblems.push(`实物重建失败: ${String(e?.message || e)}`); }
+      if (rebuilt) {
+        if (rebuilt.summary.missingCrate.length)
+          appProblems.push(`缺 .crate 缓存: ${rebuilt.summary.missingCrate.join(', ')}`);
+        const d = firstDiff(appOnDisk, rebuilt);
+        if (d) appProblems.push(`与实物不一致 ${d}`);
+      }
+    }
+    record('C13 应用壳依赖清单（Rust crate + npm）许可证登记',
+      appProblems.length === 0,
+      appProblems.length ? appProblems.join('；')
+        : `${all.length} 项（${rustPkgs.length} rust + ${npmPkgs.length} npm）全宽松，0 待复核${lockOnly ? '（lock-only，跳过 crate 缓存重建）' : ''}`);
+  }
 
   finish();
 }

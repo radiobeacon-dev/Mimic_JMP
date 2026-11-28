@@ -1,8 +1,9 @@
-# 前端 / Rust 依赖许可证登记（2026-11-27）
+# 前端 / Rust 依赖许可证登记（2026-11-27，2026-11-28 补全）
 
-> 状态：**部分完成**。`spike/THIRD-PARTY-NOTICES.md` 由 `gen_packages_lock.mjs`
+> 状态：**已完成**。`spike/THIRD-PARTY-NOTICES.md` 由 `gen_packages_lock.mjs`
 > 从 `packages.lock` 确定性渲染，**只覆盖 33 个随包分发的 WASM R 包，禁止手改**
-> （C9 断言会逐字节比对）。本文件登记应用壳的 npm / Cargo 依赖，
+> （C9 断言会逐字节比对）。应用壳的 npm / Cargo 依赖见下方
+> `spike/app-dependencies.lock`（由 `gen_app_deps.mjs` 生成，C13 断言），
 > 是 `DEVELOPMENT_PLAN.md` §9 第 4 项「合规待办」的第一批落地。
 >
 > ✅ **2026-11-27 补充**：项目 `LICENSE` 已由 SPDX 占位替换为
@@ -52,14 +53,36 @@ MIT / Apache-2.0 / BSD-3-Clause 均为宽松许可证，允许并入 AGPL-3.0 �
 两种门禁模式（full / `--lock-only`）都会执行。`THIRD-PARTY-NOTICES.md`
 的「许可证全文」一节由生成器渲染，已同步更新。
 
+## Rust crate + npm 全量清单（✅ 已完成，2026-11-28）
+
+**`spike/app-dependencies.lock`** 由 `spike/scripts/gen_app_deps.mjs` 从本地实物确定性生成，
+**CI 会断言（C13）其与实物一致，请勿手改**。改动依赖后运行 `npm run lock:gen:app` 重新生成。
+
+- **数据源（零外网、纯 Node 内置模块）**：
+  - Rust：解析 `src-tauri/Cargo.lock`（432 个 registry crate，跳过本地包 mimic-jmp 自身），
+    从 `~/.cargo/registry/cache/<reg>/<name>-<ver>.crate`（gzip+tar）解出 `Cargo.toml` 的 `license` 字段
+  - npm：解析 `package-lock.json`（204 个包，自带 `license` 字段）
+- **分类**：app 依赖与自有代码打包进同一二进制，故要求**全部为宽松 / 弱 copyleft**
+  （mit / bsd / apache-2.0 / isc / mpl-2.0 / lgpl / zlib / 0bsd / unlicense / cc0-1.0 等）。
+  支持 SPDX `OR`（取最宽松项）/ `AND`（须全部满足）表达式。出现强 copyleft 或 unknown 会阻断门禁，
+  须在 `gen_app_deps.mjs` 的 `APP_OVERRIDES` 显式登记（附证据与复核日期）。
+- **实测结果（2026-11-28）**：**636 项全宽松，0 待复核**。
+  类别分布：mit 400、apache-2.0 84、bsd 45、isc 30、mpl-2.0 19、zlib 19、unicode 18、unlicense 17、0bsd 3、cc0-1.0 1。
+  唯一需复核的 `json-bignum@0.0.3`（`apache-arrow` 传递依赖，package.json 缺 license 字段）
+  经随包 LICENSE 文件（标准 MIT 文本，Copyright 2012-2013 Datalanche, Inc.）核实为 MIT，已登记 override。
+- **门禁接入**：`verify_licenses.mjs` 新增 **C13**；`npm run verify:compliance` 跑完整 11 项门禁
+  （含 C1–C13），已纳入 `verify:all`。
+  - **lock-only 模式**（CI 无 cargo 缓存）：只校验已提交 lock 的内部一致性 + npm 白名单
+  - **full 模式**（本地有 cargo 缓存）：额外从实物重建并逐字节 diff，检出 lock 漂移
+
+上表（「本轮新增」与「既有应用壳依赖」）保留作为人工可读摘要；权威清单以
+`app-dependencies.lock` 为准。
+
 ## 仍未完成（正式发行前必须补）
 
-1. **432 个 Rust crate**：`src-tauri/Cargo.lock` 已锁定，但许可证清单未生成。
-   需从 Cargo registry 缓存逐包读 `Cargo.toml` 的 `license` 字段并分类。
-2. **npm 传递依赖全量扫描**：`package-lock.json` 现含 144 个包，
-   当前只登记顶层与直接相关包，需脚本化生成完整清单。
-3. **CI 断言**：把上述清单接进 `verify_licenses.mjs`（新增 C13），
-   阻止未登记 / 非宽松依赖混入。
+1. ~~432 个 Rust crate 许可证清单~~ ✅ 已完成（见上节 `app-dependencies.lock`）
+2. ~~npm 传递依赖全量扫描~~ ✅ 已完成（见上节）
+3. ~~CI 断言 C13~~ ✅ 已完成（见上节）
 4. 发行包交开源合规律师审阅。
 5. `AGPL` 与 GPL 组件的关系沿用 `DEVELOPMENT_PLAN.md` §7.1 / §7.5.1：
    GPL-2-only 的 7 个 R 包按「聚合体」独立分发，不合并进自有二进制。

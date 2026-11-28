@@ -504,8 +504,9 @@ FSF 还明确说过：**包一层 wrapper 不解决问题**——"组合的整�
 | 策略单一事实来源 | `spike/scripts/license_policy.mjs` | 许可证分类、纯 GPL-2 冻结白名单、人工复核登记、运行时装包禁令、NOTICES 渲染 |
 | 生成器 | `spike/scripts/gen_packages_lock.mjs` | 从随包 `DESCRIPTION` + `tgz` 确定性生成 lock（含 sha256 / 编译型 `.so` / `data/` 清单），支持 `--check` |
 | **锁文件** | `spike/packages.lock` | 33 个包：版本、许可证、类别、上游源码 URL、tarball sha256、是否编译型、是否含 `data/` |
+| **应用壳依赖锁** | `spike/app-dependencies.lock` | Rust crate + npm 全量清单（2026-11-28，636 项全宽松）：由 `gen_app_deps.mjs` 从本地实物生成，C13 断言 |
 | 第三方声明 | `spike/THIRD-PARTY-NOTICES.md` | 由 lock 确定性渲染，CI 断言不允许手改 |
-| **CI 断言** | `spike/scripts/verify_licenses.mjs` | **12 项（完整模式）/ 10 项（`--lock-only`）**，含 CLA 部署完整性 C12 |
+| **CI 断言** | `spike/scripts/verify_licenses.mjs` | **13 项（完整模式）/ 11 项（`--lock-only`）**，含 CLA 部署完整性 C12、应用壳依赖清单 C13 |
 | 工作流 | `.github/workflows/license-compliance.yml` | 每次 push / PR 跑 `--lock-only`，纯 Node 内置模块、零依赖、零外网 |
 | **CLA 门禁** | `.github/workflows/cla.yml` + `spike/scripts/cla_*.mjs` | 贡献者 CLA 签署检查，见 §7.7 |
 | 项目声明 | `LICENSE` | SPDX `AGPL-3.0-or-later`（发布前替换为全文，见文件内 PRE-RELEASE NOTICE） |
@@ -710,9 +711,11 @@ CLA 文本 sha256 + 版本升级**实现了等价约束；其 `github-action` li
      精确 union 多框选 141.46ms 超标 → 预聚合 3.46ms 的对策已验证（近似，误差 9.32%）
    - 分析编排层：学 jamovi 的两阶段执行（`.init()` 搭骨架 / `.run()` 才重算）；
      联动状态全局单一数据源（已由 `selection.ts` 实现）
-   - 新增合规待办：432 个 Rust/npm 依赖的许可证**部分登记**于
-     `docs/DEPENDENCY_LICENSES.md`（本轮 5 个数据层 npm 包 + 8 个壳依赖已列）；
-     全量清单与 C13 CI 断言仍待做（当前 `THIRD-PARTY-NOTICES.md` 只覆盖 33 个 R 包）
+   - 合规待办：432 个 Rust/npm 依赖的许可证登记 ✅ **已完成（2026-11-28）**：
+     `spike/app-dependencies.lock` 由 `gen_app_deps.mjs` 从本地实物（Cargo.lock + cargo 缓存
+     `.crate` + package-lock.json）确定性生成，**636 项全宽松、0 待复核**；
+     `verify_licenses.mjs` 新增 **C13 断言**，`npm run verify:compliance` 跑完整 11 项门禁，
+     已纳入 `verify:all` 与 CI（lock-only 跳过 crate 缓存重建）。详见 `docs/DEPENDENCY_LICENSES.md`
 5. ✅ **`packages.lock` + CI 许可证门禁**（2026-11-26 已完成，见 §7.6 / §7.7）：
    生成器、`packages.lock`、`THIRD-PARTY-NOTICES.md`、**12 项断言（含 CLA C12）**、
    GitHub Actions 工作流全部落地，`npm run verify` 前置门禁全绿。
