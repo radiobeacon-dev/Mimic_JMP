@@ -11,9 +11,11 @@ import StatsPanel from './components/StatsPanel';
 import GraphBuilder from './components/GraphBuilder';
 import ReportExport from './components/ReportExport';
 import DataImportPanel from './components/DataImportPanel';
+import DataCleanPanel from './components/DataCleanPanel';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / Parquet → DuckDB-Wasm', state: '内核+UI 已实现' },
+  { name: '数据清洗', phase: 'Phase 1', desc: '缺失 / 离群 / 重复检测 + 批量处理（Screen data）', state: '内核+UI 已实现' },
   { name: 'Graph Builder', phase: 'Phase 1', desc: '拖拽变量槽位 → Vega-Lite 即时出图', state: '内核+UI 已实现' },
   { name: 'Linked Brushing', phase: 'Phase 1', desc: '全局单一 selection store，跨视图联动', state: '内核已验证' },
   { name: 'Distribution / Fit Y by X', phase: 'Phase 1', desc: '描述统计、t 检验、ANOVA、卡方', state: '内核+UI 已实现' },
@@ -130,6 +132,7 @@ export default function App() {
         <VegaLinkedView store={store} />
         <DataTable store={store} />
         <DataImportPanel />
+        <DataCleanPanel />
         <GraphBuilder store={store} />
         <StatsPanel store={store} />
         <MjmpPanel store={store} />
