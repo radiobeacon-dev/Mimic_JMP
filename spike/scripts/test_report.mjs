@@ -53,7 +53,13 @@ check('Y 域内联', html.includes('[40,105]') || html.includes('[40, 105]'), 'y
 console.log('\n--- SVG 图表 ---');
 check('散点图 SVG 存在', html.includes('<svg id="scatter"'), 'scatter svg id');
 check('散点图 2000 数据点', (html.match(/<circle /g) || []).length === 2000, `${(html.match(/<circle /g)||[]).length} circles`);
-check('直方图 SVG 存在', html.includes('<svg viewBox="0 0 520 360"'), 'hist svg viewBox');
+check('直方图 SVG 存在', html.includes('<svg id="hist"') && html.includes('viewBox="0 0 520 360"'), 'hist svg id+viewBox');
+check('直方图底层柱（.bar）>= 24', (html.match(/class="bar"/g) || []).length >= 24, 'base bars');
+check('直方图选中柱（.bar-hit）>= 24', (html.match(/class="bar-hit"/g) || []).length >= 24, 'hit bars');
+check('选中柱初始高度 0', (html.match(/<rect [^>]*class="bar-hit"[^>]*>/g) || []).every(t => t.includes('height="0"')), 'h=0');
+check('updateHistogram 函数', html.includes('function updateHistogram'), 'updateHistogram');
+check('resetHistogram 函数', html.includes('function resetHistogram'), 'resetHistogram');
+check('清空按钮调用 resetHistogram', html.match(/clearbtn[\s\S]{0,200}resetHistogram/) !== null, 'clearBtn->resetHistogram');
 check('X 轴标签', html.includes('>温度</text>'), 'x label in svg');
 check('Y 轴标签', html.includes('>良率</text>'), 'y label in svg');
 check('brushbox 矩形存在', html.includes('id="brushbox"'), 'brush rect element');

@@ -186,13 +186,14 @@ function renderScatterSvg(state: ReportState): string {
   <text x="${PAD}" y="${SVG_H - PAD + 16}" class="tick">${xMin}</text>
   <text x="${SVG_W - PAD}" y="${SVG_H - PAD + 16}" class="tick" text-anchor="end">${xMax}</text>
   <text x="${SVG_W / 2}" y="${SVG_H - 8}" class="axlabel" text-anchor="middle">${x.label}</text>
-  <text x="14" y="${PAD - 26}" class="axlabel" transform="rotate(-90 14 ${PAD - 26})">${y.label}</text>
+  <text x="18" y="${SVG_H / 2}" class="axlabel" text-anchor="middle" transform="rotate(-90 18 ${SVG_H / 2})">${y.label}</text>
   <g id="pts">${pts}</g>
   <rect id="brushbox" class="brushbox" x="0" y="0" width="0" height="0" style="display:none"/>
 </svg>`;
 }
 
-/** 预渲染直方图 SVG（X 字段分箱计数）。 */
+/** 预渲染直方图 SVG（X 字段分箱计数）—— 双层柱：全量淡色底层 + 选中深色顶层（JMP 画法）。
+ *  初始顶层全 0；框选时 JS 用命中行重算顶层高度。柱子带 data-bin 便于 JS 定位。 */
 function renderHistSvg(state: ReportState, bins: number, field: string, label: string): string {
   const { rows, x } = state;
   const [xMin, xMax] = x.domain;
@@ -207,11 +208,16 @@ function renderHistSvg(state: ReportState, bins: number, field: string, label: s
   }
   const maxC = Math.max(...counts, 1);
   const bw = pw / bins;
+  // 底层全量柱 + 顶层选中柱（初始 height=0，窄 60% 居中，框选时 JS 更新）
   const bars = counts.map((c, i) => {
     const h = (c / maxC) * ph;
-    return `<rect x="${PAD + i * bw + 1}" y="${SVG_H - PAD - h}" width="${bw - 2}" height="${h}" class="bar"/>`;
+    const bx = PAD + i * bw;
+    const cx = bx + bw / 2;
+    const hitW = bw * 0.6;
+    return `<rect data-bin="${i}" data-cx="${cx.toFixed(2)}" data-max="${maxC}" x="${bx + 1}" y="${SVG_H - PAD - h}" width="${bw - 2}" height="${h}" class="bar"/>` +
+           `<rect data-bin="${i}" data-cx="${cx.toFixed(2)}" data-max="${maxC}" x="${cx - hitW / 2}" y="${SVG_H - PAD}" width="${hitW}" height="0" class="bar-hit"/>`;
   }).join('');
-  return `<svg viewBox="0 0 ${SVG_W} ${SVG_H}" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg">
+  return `<svg id="hist" viewBox="0 0 ${SVG_W} ${SVG_H}" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg">
   <line x1="${PAD}" y1="${SVG_H - PAD}" x2="${SVG_W - PAD}" y2="${SVG_H - PAD}" class="axis"/>
   <text x="${SVG_W / 2}" y="${SVG_H - 8}" class="axlabel" text-anchor="middle">${label}</text>
   <text x="${PAD}" y="${SVG_H - PAD + 16}" class="tick">${xMin}</text>
@@ -237,6 +243,31 @@ function renderAnovaTable(anova: ReportStats['anova']): string {
     <tr><td>F 统计量</td><td>${fmtNum(anova.f, 4)}</td></tr>
     <tr><td>df 分子 / 分母</td><td>${anova.df1} / ${anova.df2}</td></tr>
   </tbody></table>`;
+}
+
+/** Distribution 统计量表 —— 多行格式：每个变量一块，统计量竖排（JMP 风格）。
+ *  服务端预渲染初始表 + 客户端 JS 框选时覆盖（两者用同一格式）。 */
+function renderDistributionTable(stats: ReportStats): string {
+  const keys: { k: string; label: string; get: (d: ReportStats['describe'][number]) => string }[] = [
+    { k: 'n', label: 'N', get: (d) => String(d.n) },
+    { k: 'mean', label: 'Mean（均值）', get: (d) => fmtNum(d.mean) },
+    { k: 'sd', label: 'SD（标准差）', get: (d) => fmtNum(d.sd) },
+    { k: 'min', label: 'Min（最小值）', get: (d) => fmtNum(d.min) },
+    { k: 'q1', label: 'Q1（下四分位）', get: (d) => fmtNum(d.q1) },
+    { k: 'median', label: 'Median（中位数）', get: (d) => fmtNum(d.median) },
+    { k: 'q3', label: 'Q3（上四分位）', get: (d) => fmtNum(d.q3) },
+    { k: 'max', label: 'Max（最大值）', get: (d) => fmtNum(d.max) },
+  ];
+  let html = '<table class="stats dist-table"><thead><tr><th>统计量</th>';
+  for (const d of stats.describe) html += `<th>${d.label}</th>`;
+  html += '</tr></thead><tbody>';
+  for (const key of keys) {
+    html += `<tr><td class="stat-label">${key.label}</td>`;
+    for (const d of stats.describe) html += `<td>${key.get(d)}</td>`;
+    html += '</tr>';
+  }
+  html += '</tbody></table>';
+  return html;
 }
 
 function renderCorrTable(corr: ReportStats['corr']): string {
@@ -286,22 +317,67 @@ export function buildReportHtml(state: ReportState): string {
   var hitCountEl = document.getElementById('hitcount');
   var statsBody = document.getElementById('statstab');
   var dragStart = null;
+  // 直方图顶层柱（.bar-hit，框选时按命中行重算高度）
+  var histEl = document.getElementById('hist');
+  var barHits = histEl ? Array.prototype.slice.call(histEl.querySelectorAll('.bar-hit')) : [];
+  var HIST_BINS = barHits.length;
 
   function statsToRows(st) {
     var labels = st.describe.map(function(d){ return d.label; });
-    var keys = ['n','mean','sd','min','q1','median','q3','max'];
-    var html = '<tr><th>统计量</th>';
+    // 多行竖排：每个统计量一行（与服务端预渲染 renderDistributionTable 同格式）
+    var keys = [
+      { k:'n',      label:'N' },
+      { k:'mean',   label:'Mean（均值）' },
+      { k:'sd',     label:'SD（标准差）' },
+      { k:'min',    label:'Min（最小值）' },
+      { k:'q1',     label:'Q1（下四分位）' },
+      { k:'median', label:'Median（中位数）' },
+      { k:'q3',     label:'Q3（上四分位）' },
+      { k:'max',    label:'Max（最大值）' }
+    ];
+    var html = '<table class="stats dist-table"><thead><tr><th>统计量</th>';
     labels.forEach(function(l){ html += '<th>' + l + '</th>'; });
-    html += '</tr>';
-    keys.forEach(function(k){
-      html += '<tr><td>' + (k==='n'?'N':k.charAt(0).toUpperCase()+k.slice(1)) + '</td>';
+    html += '</tr></thead><tbody>';
+    keys.forEach(function(kd){
+      html += '<tr><td class="stat-label">' + kd.label + '</td>';
       st.describe.forEach(function(d){
-        var v = d[k];
+        var v = d[kd.k];
         html += '<td>' + (v===null||v===undefined?'—':(typeof v==='number'?(Number.isInteger(v)?v:v.toFixed(3)):v)) + '</td>';
       });
       html += '</tr>';
     });
+    html += '</tbody></table>';
     return html;
+  }
+
+  function updateHistogram(hitRows) {
+    if (HIST_BINS === 0) return;
+    // 用 data-max 找到与底层柱同 Y 轴刻度的 bin 0，读一次 maxC
+    var sampleBase = histEl.querySelector('.bar[data-bin="0"]');
+    var maxC = sampleBase ? parseFloat(sampleBase.getAttribute('data-max')) : 1;
+    var pw = ${SVG_W} - 2 * ${PAD};
+    var ph = ${SVG_H} - 2 * ${PAD};
+    var bins = new Array(HIST_BINS).fill(0);
+    var [xMin, xMax] = ${JSON.stringify(x.domain)};
+    for (var i = 0; i < hitRows.length; i++) {
+      var v = Number(hitRows[i][${JSON.stringify(x.field)}]);
+      if (isFinite(v)) {
+        var idx = Math.min(HIST_BINS - 1, Math.max(0, Math.floor(((v - xMin) / (xMax - xMin)) * HIST_BINS)));
+        bins[idx]++;
+      }
+    }
+    barHits.forEach(function(rect, i) {
+      var h = maxC > 0 ? (bins[i] / maxC) * ph : 0;
+      rect.setAttribute('height', h.toFixed(1));
+      rect.setAttribute('y', (${SVG_H} - ${PAD} - h).toFixed(1));
+    });
+  }
+
+  function resetHistogram() {
+    barHits.forEach(function(rect) {
+      rect.setAttribute('height', '0');
+      rect.setAttribute('y', (${SVG_H} - ${PAD}).toFixed(1));
+    });
   }
 
   function applySelection(x1,y1,x2,y2) {
@@ -320,6 +396,7 @@ export function buildReportHtml(state: ReportState): string {
       if (p.classList.contains('hit')) hitRows.push(rows[i]);
     });
     hitCountEl.textContent = hit + ' / ' + rows.length + ' 行命中';
+    updateHistogram(hitRows);
     if (hitRows.length > 0) {
       var st = computeStats(hitRows);
       statsBody.innerHTML = statsToRows(st);
@@ -372,6 +449,7 @@ export function buildReportHtml(state: ReportState): string {
   clearBtn.addEventListener('click', function(){
     pts.forEach(function(p){ p.classList.remove('hit'); });
     hitCountEl.textContent = rows.length + ' / ' + rows.length + ' 行命中';
+    resetHistogram();
     statsBody.innerHTML = statsToRows(statsAll);
   });
 
@@ -401,12 +479,14 @@ export function buildReportHtml(state: ReportState): string {
   .tick { fill:#6f8098; font-size:11px; }
   .axlabel { fill:#a9bad2; font-size:12px; }
   .bar { fill:#2b3b52; }
+  .bar-hit { fill:var(--accent); opacity:.85; }
   .brushbox { fill:var(--accent); fill-opacity:.12; stroke:var(--accent); stroke-width:1.2; stroke-dasharray:4 3; }
   table.stats { width:100%; border-collapse:collapse; font-size:12.5px; font-variant-numeric:tabular-nums; }
   table.stats th, table.stats td { padding:5px 10px; text-align:right; border-bottom:1px solid var(--line); }
   table.stats th { color:#7f90a8; font-weight:500; background:#111824; }
   table.stats td:first-child, table.stats th:first-child { text-align:left; }
   table.stats td.diag { color:#4a5c75; }
+  .dist-table .stat-label { white-space:nowrap; }
   .controls { display:flex; align-items:center; gap:12px; margin-bottom:12px; flex-wrap:wrap; }
   .hitcount { color:var(--good); font-size:13px; }
   button { font-size:12px; padding:5px 14px; border-radius:6px; background:#1c2635; border:1px solid #33435a; color:#9fb0c8; cursor:pointer; }
@@ -435,7 +515,7 @@ export function buildReportHtml(state: ReportState): string {
     </div>
     <div class="card">
       <h2>Distribution（随筛选重算）</h2>
-      <div id="statstab"></div>
+      <div id="statstab">${renderDistributionTable(stats)}</div>
     </div>
     <div class="card">
       <h2>单因素 ANOVA</h2>
