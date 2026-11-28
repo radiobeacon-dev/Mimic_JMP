@@ -6,6 +6,7 @@ import { SelectionStore } from './lib/selection';
 import LinkedBrushingDemo from './components/LinkedBrushingDemo';
 import VegaLinkedView from './components/VegaLinkedView';
 import DataTable from './components/DataTable';
+import MjmpPanel from './components/MjmpPanel';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / XLSX / Parquet → DuckDB-Wasm', state: '待实现' },
@@ -13,7 +14,7 @@ const MODULES = [
   { name: 'Linked Brushing', phase: 'Phase 1', desc: '全局单一 selection store，跨视图联动', state: '内核已验证' },
   { name: 'Distribution / Fit Y by X', phase: 'Phase 1', desc: '描述统计、t 检验、ANOVA、卡方', state: '待实现' },
   { name: 'Profiler（单响应）', phase: 'Phase 1', desc: 'lm() 拟合后拖滑块看预测响应', state: '待实现' },
-  { name: '.mjmp 单文件', phase: 'Phase 1', desc: 'ZIP 容器：数据 + 分析规格 + 结果 + 布局', state: '待实现' },
+  { name: '.mjmp 单文件', phase: 'Phase 1', desc: 'ZIP 容器：数据 + 分析规格 + 结果 + 布局', state: '内核+UI 已实现' },
   { name: 'DOE 设计向导', phase: 'Phase 2', desc: 'FrF2 / rsm / AlgDesign', state: '依赖已验证' },
   { name: '质量工程 / SPC', phase: 'Phase 2', desc: 'qcc 控制图与过程能力', state: '依赖已验证' },
 ];
@@ -123,6 +124,7 @@ export default function App() {
         <LinkedBrushingDemo store={store} />
         <VegaLinkedView store={store} />
         <DataTable store={store} />
+        <MjmpPanel store={store} />
 
         <section className="card wide">
           <h2>环境状态 <span className="note">MSVC 硬阻塞已解除</span></h2>

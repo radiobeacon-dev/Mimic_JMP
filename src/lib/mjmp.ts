@@ -139,7 +139,7 @@ function assertEntryName(name: string): void {
  * 把条目列表打包成 ZIP 字节（全部 STORED 无压缩）。
  * 确定性输出：固定修改时间、无 extra/comment 字段，便于测试。
  */
-export function buildZip(entries: MjmpEntry[]): Uint8Array {
+export function buildZip(entries: MjmpEntry[]): Uint8Array<ArrayBuffer> {
   if (entries.length === 0) throw new Error('至少需要一个条目');
   const enc = new TextEncoder();
 
@@ -320,7 +320,7 @@ function assertTableName(name: string): void {
  * 把内存中的表 / 分析节点 / 布局打包成 `.mjmp` 字节。
  * 数据条目为 JSON 行（Phase 1 内核；Parquet 载荷后续替换，容器格式不变）。
  */
-export function buildMjmp(input: MjmpBuildInput): Uint8Array {
+export function buildMjmp(input: MjmpBuildInput): Uint8Array<ArrayBuffer> {
   const tables: MjmpTable[] = [];
   const entries: MjmpEntry[] = [];
 
