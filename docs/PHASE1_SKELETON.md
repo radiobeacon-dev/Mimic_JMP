@@ -59,9 +59,15 @@ mimic-JMP/
   「运行时联网装包 = forbidden」这条 Phase 0 红线；浏览器预览（`npm run dev`）
   与 Tauri 运行时共用同一套代码，无 IPC 时自动降级。
 - **运行时能力探针**（`src/lib/capabilities.ts`）：对应 Phase 0 遗留的
-  **S1 Tauri WebView2 变体**。只探测能力是否存在（WASM 可编译、
-  SharedArrayBuffer、crossOriginIsolated、WebGL2），**不是 S5 性能验收** ——
+  **S1 Tauri WebView2 变体**。只探测能力是否存在，**不是 S5 性能验收** ——
   S5 要求 100 万行框选全视图刷新 < 100ms，必须等 DuckDB-Wasm + Vega-Lite 接通后再测。
+  探测项（8 项，全部用 `WebAssembly.validate` 校验字节码合法性、不实例化）：
+  - WASM 可编译（含 `wasmCompileMs` 基线）、SharedArrayBuffer、crossOriginIsolated、WebGL2
+  - **memory64**（memory section flags=0x04，S1 核心需求：WASM 内存突破 4GB 上限）
+  - **bulk-memory**（函数体放一条真 `memory.copy` = `0xFC 0x0A` 指令）
+  - **multi-value**（type section 声明 2 个 i32 返回值）
+  - **SIMD**（type section 声明 v128 参数，类型码 0x7b）
+  后 4 项模块字节已在 Node 22（与 WebView2 同 V8 引擎）下验证 `validate=true`。
 - **Rust 侧保持薄壳**：只做窗口 + `app_info` IPC，不做任何数值算法（符合 §4 分层）。
   `build.rs` 从 `../spike/packages.lock` 读 `packageCount` 注入前端，
   把 Phase 0 的预置包清单与桌面壳连起来；`mjmp.rs` 是 `.mjmp`（ZIP 容器）的格式占位。
@@ -288,13 +294,18 @@ C 盘用户目录**。WebView2 本身健康：Python ctypes 探针
 > 是错的。修复后在自动化会话里也能正常弹出窗口；`start-dev.cmd` 依然是最
 > 省事的入口（自动处理上述环境），但不再是唯一途径。
 
-**仍待验证**：S1 的 WebView2 变体 / memory64 在真实窗口内的实测
-（`capabilities.ts` 探针），以及把窗口内「运行状态 / 运行时能力探针」结果贴回。
+**仍待验证**：S1 的 WebView2 变体在真实窗口内的实测——探测逻辑已就绪
+（见上文 8 项能力探针，Node 侧已验证），只剩把窗口内「运行时能力探针」
+badge 结果跑出来并贴回。一键入口 `tools\verify_load.ps1`（起 dev `-CDP`
+→ Playwright 连真实窗口 → 读 badge → 打印 S1 判定）。
 
 1. ✅ **装 Microsoft C++ Build Tools**（原唯一硬阻塞）—— **已解除，见 §6.1**。
    `cargo build` 已 exit 0 并产出 exe；GUI 窗口用 `tools\start-dev.cmd` 在桌面会话启动。
-2. **S1 的 Tauri WebView2 变体**：在真实 WebView2 窗口里跑 `capabilities.ts` 探针，
-   确认 WASM / memory64 / SharedArrayBuffer 可用（当前只是浏览器侧探测）。
+2. **S1 的 Tauri WebView2 变体** —— **探测逻辑已完成（2026-11-28，commit 81ae50d）**。
+   `capabilities.ts` 扩展到 8 项（新增 memory64 / bulk-memory / multi-value / SIMD），
+   Node 22 V8 引擎下 4 个新探针字节全部 `validate=true`；App.tsx 显示新 badge；
+   `dev.ps1 -CDP` 暴露调试端口；`tools\verify_load.ps1` 一键实测。
+   **仅剩 GUI 实测一步**（需桌面会话，见上方「仍待验证」）。
 3. **补齐正式应用图标**：占位 `icon.ico` 已入库（§6.1）；发布前仍需
    `npm run tauri icon <source.png>` 生成全套尺寸并更新 `bundle.icon`。
 4. **Phase 1 功能**：DuckDB-Wasm 数据层 → Perspective 表格 → Graph Builder →
@@ -312,7 +323,10 @@ C 盘用户目录**。WebView2 本身健康：Python ctypes 探针
 - ✅ **桌面窗口已实测（2026-11-27 21:34）**：`mimic-jmp` PID 25276、标题
   `mimic-JMP`、`Responding=True`、Vite 1420 有 ESTABLISHED 连接。早期
   `os error 5` 是 `%LOCALAPPDATA%` 写入被本机安全策略拒绝，非会话边界，已修复（§6.2）。
-- ❌ S5 联动性能、S1 的 WebView2 变体：只写了探针，未出结论。
+- ⚠️ S1 的 WebView2 变体：探测逻辑已完成并在 Node 侧验证（8 项能力探针，
+  见 §「运行时能力探针」与 §6 第 2 项）；**仅剩 GUI 实测一步**，
+  跑 `tools\verify_load.ps1` 即得结论。S5 联动性能：Node 侧已 GO（§9.4），
+  WebView2 内未复测。
 - ❌ `.mjmp` 只是格式常量占位，未实现 ZIP 读写。
 - ✅ 可确认：Rust 工具链可用、Cargo.toml 合法、依赖树可解析并已锁定、
   **`cargo check` exit 0**、前端可构建且类型检查通过、Phase 0 回归未受破坏、
@@ -350,6 +364,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\d
 powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1" -BuildOnly
 # dev.ps1 已把 MSVC 环境、cargo PATH、rsproxy 镜像、离线模式全部处理好；
 # 不要直接 `npm run tauri dev`，会踩 §6.2 的三个坑。
+
+# S1 WebView2 变体实测（一键：起 dev -CDP → Playwright 连真实窗口读探针 badge）
+# 需在桌面 PowerShell 里跑（自动起 GUI，S1 结论打印在末尾）：
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\verify_load.ps1"
 
 # Phase 1 数据层 / 联动 / 全量回归（不需要 Rust）
 npm run test:selection      # 联动内核 31 项
@@ -438,9 +456,9 @@ npm run verify:all          # 全流水线（含 Phase 0 回归）
 
 ### 9.5 不要误判为完成
 
-- ⏳ 桌面窗口仍未在交互式会话显示（`cargo build` exit 0、exe 已产出、
-  `tauri dev` 编译/启动链路全通；自动化会话 WebView2 setup `os error 5`，见 §6.2），
-  **WebView2 内的 WASM 性能 / S1 变体 / memory64 未实测**。
+- ⏳ 桌面窗口已实测（2026-11-27，见 §7 与 §6.2，早期 `os error 5` 已修复）。
+  **WebView2 内的 WASM / S1 变体 / memory64 实测仅剩一键步**：
+  跑 `tools\verify_load.ps1`；探测逻辑已在 Node 侧验证（见 §6 第 2 项）。
 - ⏳ Vega-Lite 联动散点图已接入（VegaLinkedView：interval selection → store → 直方图）；Perspective 表格、Graph Builder 拖拽、`.mjmp` 读写仍未做
   （vega 依赖已装，但本轮只在 Node 侧验证数据链路）。
 - ❌ 预聚合是**近似**路径，尚未接进产品数据层；精确 union 超标仍是待解决项。
