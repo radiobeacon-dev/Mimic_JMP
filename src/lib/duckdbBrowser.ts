@@ -26,6 +26,9 @@ export interface BrowserDuckDb {
 
 let singleton: BrowserDuckDb | null = null;
 
+/** in-flight DuckDB 实例创建 promise：防并发 new DuckDBWorker()（触发 `_setThrew`）。 */
+let singletonPromise: Promise<BrowserDuckDb> | null = null;
+
 /** demo_runs 表建表 in-flight promise：防并发重复建表（触发 DuckDB worker `_setThrew`）。 */
 let demoTablePromise: Promise<void> | null = null;
 
@@ -34,11 +37,11 @@ let demoTablePromise: Promise<void> | null = null;
  * 避免并发 createAndLoad 到同一 conn（DuckDB worker 冲突 → `_setThrew`）。
  */
 export async function ensureDemoTable(): Promise<void> {
-  if (!singleton) throw new Error('DuckDB not initialized');
+  const db = await getBrowserDuckDb();
   if (demoTablePromise) return demoTablePromise;
   demoTablePromise = (async () => {
     const rows = makeDemoData(2000).map((p) => [p.id, p.temp, p.yield, p.tool]);
-    await createAndLoad(singleton!.conn, 'demo_runs', [
+    await createAndLoad(db.conn, 'demo_runs', [
       { name: 'id', type: 'INTEGER' },
       { name: 'temp', type: 'DOUBLE' },
       { name: 'yield', type: 'DOUBLE' },
@@ -51,28 +54,37 @@ export async function ensureDemoTable(): Promise<void> {
 /**
  * 惰性创建（并复用）浏览器 DuckDB 实例。同一时刻只应存在一个 ——
  * 它是全局数据层，所有视图共享。重复调用返回已建好的单例。
+ *
+ * 并发安全：多个组件同时调用时，第二次看到 singletonPromise 非空就复用，
+ * 避免创建多个 Worker 实例（触发 `_setThrew`）。
  */
-export async function getBrowserDuckDb(): Promise<BrowserDuckDb> {
-  if (singleton) return singleton;
-  const t0 = performance.now();
+export function getBrowserDuckDb(): Promise<BrowserDuckDb> {
+  if (singleton) return Promise.resolve(singleton);
+  if (singletonPromise) return singletonPromise;
 
-  // mvp bundle + 本机 worker，零外网。Vite `?worker` 导入产出一个 Worker 构造器。
-  const worker = new DuckDBWorker();
-  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-  await db.instantiate(duckdbWasmUrl);
-  const conn = await db.connect();
-  const instantiateMs = performance.now() - t0;
+  singletonPromise = (async () => {
+    const t0 = performance.now();
+    // mvp bundle + 本机 worker，零外网。Vite `?worker` 导入产出一个 Worker 构造器。
+    const worker = new DuckDBWorker();
+    const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
+    await db.instantiate(duckdbWasmUrl);
+    const conn = await db.connect();
+    const instantiateMs = performance.now() - t0;
 
-  singleton = {
-    conn,
-    db,
-    instantiateMs,
-    close: async () => {
-      await conn.close();
-      await db.terminate();
-      await worker.terminate();
-      singleton = null;
-    },
-  };
-  return singleton;
+    singleton = {
+      conn,
+      db,
+      instantiateMs,
+      close: async () => {
+        await conn.close();
+        await db.terminate();
+        await worker.terminate();
+        singleton = null;
+        singletonPromise = null;
+      },
+    };
+    return singleton;
+  })();
+
+  return singletonPromise;
 }

@@ -10,18 +10,18 @@
 //   · 模型系数表 + R²/σ/df。
 //   · 最陡上升表（从均值点沿梯度上升）。
 //
-// 数据：从 DuckDB demo_runs 表读 2000 行工业数据（温度/良率/压力/机台）。
+// 数据：从 DuckDB demo_runs 表读 2000 行工业数据（温度/良率/机台）。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { compile } from 'vega-lite';
 import vegaEmbed from 'vega-embed';
-import { getBrowserDuckDb } from '../lib/duckdbBrowser';
+import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
 import { materialize } from '../lib/dataLayer';
 import {
   fitModel, predictModel, steepestAscent, type FitResult, type ModelRow, type ModelOrder,
 } from '../lib/profiler';
 
 const TABLE = 'demo_runs';
-const FACTORS = ['temp', 'pressure'];
+const FACTORS = ['temp', 'tool'];
 const Y_COL = 'yield';
 
 function fmt(v: number | null | undefined, digits = 3): string {
@@ -46,14 +46,15 @@ export default function ProfilerPanel() {
     (async () => {
       try {
         setStatus('loading');
+        await ensureDemoTable(); // 确保 demo_runs 表已建
         const ddb = await getBrowserDuckDb();
         const table = await ddb.conn.query(`SELECT * FROM "${TABLE}"`);
         const mat = materialize(await table);
         const rows: ModelRow[] = mat.rows.map((r) => ({
           temp: Number(r.temp ?? NaN),
-          pressure: Number(r.pressure ?? NaN),
+          tool: Number(r.tool ?? NaN),
           yield: Number(r.yield ?? NaN),
-        })).filter((r) => [r.temp, r.pressure, r.yield].every((v) => Number.isFinite(v)));
+        })).filter((r) => [r.temp, r.tool, r.yield].every((v) => Number.isFinite(v)));
         if (rows.length === 0) throw new Error('无有效数据行');
         if (!cancelled) {
           const f = fitModel(rows, Y_COL, FACTORS, modelOrder);
@@ -66,7 +67,7 @@ export default function ProfilerPanel() {
           }
           setRanges(rng);
           setX1((rng.temp[0] + rng.temp[1]) / 2);
-          setX2((rng.pressure[0] + rng.pressure[1]) / 2);
+          setX2((rng.tool[0] + rng.tool[1]) / 2);
           setStatus('ready');
         }
       } catch (e) {
@@ -133,7 +134,7 @@ export default function ProfilerPanel() {
   const ascent = useMemo(() => {
     if (!fit || status !== 'ready') return [];
     const [x1Min, x1Max] = ranges.temp ?? [0, 1];
-    const [x2Min, x2Max] = ranges.pressure ?? [0, 1];
+    const [x2Min, x2Max] = ranges.tool ?? [0, 1];
     return steepestAscent(fit, [(x1Min + x1Max) / 2, (x2Min + x2Max) / 2], 5, 0.5);
   }, [fit, status, ranges]);
 
@@ -164,9 +165,13 @@ export default function ProfilerPanel() {
       {status === 'loading' && <p className="hint">正在从 DuckDB 读取数据并拟合…</p>}
       {status === 'error' && <p className="error">{message}</p>}
 
+      {/* 图表区：只依赖 fit（pred 计算会触发 effect 重画），不放在 pred 条件内 */}
+      {status === 'ready' && fit && (
+        <div ref={chartRef} style={{ width: '100%', marginTop: 8 }} />
+      )}
+
       {status === 'ready' && fit && pred && (
         <>
-          {/* 预测值 + PI */}
           <div className="demo-controls">
             <span className="demo-label">因子值</span>
             <span>x1 = {fmt(x1, 2)}, x2 = {fmt(x2, 2)}</span>
@@ -188,20 +193,17 @@ export default function ProfilerPanel() {
               onChange={(e) => setX1(Number(e.target.value))}
               style={{ flex: 1, minWidth: 150 }}
             />
-            <label className="demo-label">压力</label>
+            <label className="demo-label">机台</label>
             <input
               type="range"
-              min={ranges.pressure?.[0] ?? 0}
-              max={ranges.pressure?.[1] ?? 1}
+              min={ranges.tool?.[0] ?? 0}
+              max={ranges.tool?.[1] ?? 5}
               step={0.5}
               value={x2}
               onChange={(e) => setX2(Number(e.target.value))}
               style={{ flex: 1, minWidth: 150 }}
             />
           </div>
-
-          {/* 响应曲线（Vega-Lite） */}
-          <div ref={chartRef} style={{ width: '100%', marginTop: 8 }} />
 
           {/* 模型统计 */}
           <div className="stats-grid" style={{ marginTop: 8 }}>
@@ -235,7 +237,7 @@ export default function ProfilerPanel() {
               <div className="stats-block">
                 <div className="stats-title">最陡上升（沿梯度 5 步）</div>
                 <table className="stats-table">
-                  <thead><tr><th>步</th><th>x1（温度）</th><th>x2（压力）</th><th>预测</th></tr></thead>
+                  <thead><tr><th>步</th><th>x1（温度）</th><th>x2（机台）</th><th>预测</th></tr></thead>
                   <tbody>
                     {ascent.map((s, i) => (
                       <tr key={i}>

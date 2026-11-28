@@ -22,6 +22,7 @@
     "test:profiler": "node spike/scripts/test_profiler.mjs",
     "test:demo": "node spike/scripts/test_demo_ssr.mjs",
     "test:e2e": "node spike/scripts/e2e_vega_linked.mjs --auto-server",
+    "test:e2e:full": "node spike/scripts/e2e_full_workflow.mjs --auto-server",
     "verify:s5": "node spike/scripts/s5_linked_brushing.mjs",
     "lock:gen:app": "node spike/scripts/gen_app_deps.mjs",
     "verify:appdeps": "node spike/scripts/gen_app_deps.mjs --check",
