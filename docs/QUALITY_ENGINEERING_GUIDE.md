@@ -1,8 +1,8 @@
 # 质量工程模块开发与测试文档
 
-> **范围**：Phase 2 质量工程主线 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）/ **属性控制图 p·np·c·u**。
-> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）、属性图（内核 + UI + e2e）。
-> **代码规模**：内核 4 文件（spcCore/rules/msa/attribute）+ UI（QualityPanel + AttributeSubPanel）+ 测试，**零新依赖**。
+> **范围**：Phase 2 质量工程主线 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）/ **属性控制图 p·np·c·u** / **Phase I/II 定限冻结**。
+> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）、属性图（内核 + UI + e2e）、Phase I/II 定限冻结（内核 + SPC UI + e2e）。
+> **代码规模**：内核 5 文件（spcCore/rules/msa/attribute/phase）+ UI（QualityPanel + AttributeSubPanel）+ 测试，**零新依赖**。
 > 本文档不构成 AIAG / Bosch / VDA 合规认证声明；正式发布前须由计量/质量工程师审阅。
 
 ---
@@ -29,7 +29,8 @@ src/lib/qe/                  # 质量工程内核（纯 JS，可被 Node 类型�
 ├── spcCore.ts   (569 行)    # 控制图常数 / 概率函数 / 控制限 / 能力指数
 ├── rules.ts     (382 行)    # WE4 + Nelson 8 判异规则引擎（含变限图支持）
 ├── msa.ts       (553 行)    # Type-1 量具研究 + 交叉 Gage R&R
-└── attribute.ts (236 行)    # 属性控制图 p / np / c / u
+├── attribute.ts (236 行)    # 属性控制图 p / np / c / u
+└── phase.ts     (280 行)    # Phase I/II 定限冻结（计量 + 属性）
 
 src/components/
 ├── QualityPanel.tsx         # 四子标签 UI（SPC / 属性图 / Type-1 / Gage R&R）
@@ -39,7 +40,9 @@ spike/scripts/
 ├── test_spc.mjs          (220 行)  # 内核单测 99 项
 ├── test_attribute.mjs    (215 行)  # 属性图内核单测 48 项
 ├── e2e_quality_msa.mjs   (199 行)  # 浏览器端到端 19 项
-└── e2e_attribute.mjs     (169 行)  # 属性图浏览器端到端 10 项
+├── e2e_attribute.mjs     (169 行)  # 属性图浏览器端到端 10 项
+├── test_phase.mjs        (203 行)  # Phase I/II 内核单测 36 项
+└── e2e_phase.mjs         (203 行)  # 冻结工作流浏览器端到端 21 项
 ```
 
 三条既有架构原则全部遵守：
@@ -155,6 +158,41 @@ attributeChart(kind: 'p'|'np'|'c'|'u', counts: number[], sizes?: (number|null)[]
 **输入校验**（全部抛错）：k<2、计数为负/非整数/NaN、n 非正整数、counts 与 sizes 长度不一、
 np/c 收到变 n。
 
+### 3.5 `phase.ts` —— Phase I/II 定限冻结
+
+方法论（Montgomery §7.3 / Minitab「Plan A: historical limits」）：
+- **Phase I（分析与改进）**：用稳定基期数据建立控制限，剔除失控点、确认过程受控。
+- **Phase II（监控）**：**冻结** Phase I 的 CL/UCL/LCL 判后续数据。新数据**不改变**控制限——
+  改进前限是「合同」，监控的是对基期的偏离。**这条不冻结就失去意义**：
+  拿含漂移的新数据重算限，漂移会被重算的均值吸收（单测对照组：同一漂移段，
+  冻结限判 7 违规 vs 自身重算限判 0 违规）。
+
+```ts
+freezeVariables(chart: ControlChart): FrozenLimits        // 计量图冻结（退化 UCL≤LCL 抛错）
+freezeAttribute(res: AttributeChartResult): FrozenLimits  // 属性图冻结（参考限按基期 n̄ 计算）
+applyFrozenVariables(chart, frozen): ControlChart         // 点统计量不动，仅换限 + R/S 图限同步冻结
+applyFrozenAttribute(res, frozen): AttributeChartResult   // p/u 逐点重算阶梯限 / np·c 定限
+splitBySubgroups(values, n, basisSG) / splitByCount(rows, basisCount)  // UI 基期切分辅助
+frozenLimitsLabel(frozen): string  // "冻结限 · 基期 30 组 · 11-30 00:03"
+```
+
+设计约定：`apply*` 返回值与内核原生产类型一致（`ControlChart` / `AttributeChartResult`），
+UI 绘制与判异管线**零改动复用**。
+
+**冻结口径表**：
+
+| 图 | 冻结内容 | Phase II 行为 |
+|---|---|---|
+| I-MR / X̄-R / X̄-S | CL、UCL、LCL（+ R/S 子图的 R̄/UCL/LCL） | 后段数据画点，限不动；`sigmaWithin` 用基期值 |
+| **p / u** | **比率**（p̄ 或 ū） | 每点用冻结比率 + 该点实际 nᵢ 重算阶梯限 |
+| **np** | p̄（CL=p̄·n） | 要求 n 与基期一致，否则抛错提示改用 p 图 |
+| **c** | c̄ | 全体点 c̄ ± 3√c̄ 定限（c̄=0 抛错） |
+
+**一致性守卫**：`apply*` 校验 `isAttribute` 与 `kind`（计量冻结限不能应用到属性图、
+p 冻结限不能应用到 c 图）、计量图子组大小必须与基期相同（「Phase II 必须与 Phase I 同抽样方案」）。
+UI 层同样遵守：图类型 / 子组大小 / 列变化即自动解除冻结。
+`applyFrozenAttribute` 在 warnings 追加「使用基期冻结控制限（Phase II 模式）…」，用户始终知道限从哪来。
+
 ---
 
 ## 4. UI 设计（`QualityPanel.tsx`）
@@ -163,7 +201,7 @@ np/c 收到变 n。
 
 | 子标签 | 交互 | 输出 |
 |---|---|---|
-| **SPC 控制图** | 选列 + 图类型(I-MR/X̄-R/X̄-S) + 子组n + 规则集 + USL/LSL | SVG 控制图（违规点红色高亮）+ 违规详情表 + 能力指标表 |
+| **SPC 控制图** | 选列 + 图类型(I-MR/X̄-R/X̄-S) + 子组n + 规则集 + USL/LSL + **定限基期冻结** | SVG 控制图（违规点红色高亮）+ 违规详情表 + 能力指标表；Phase II 模式加「冻结限 · Phase II」徽章 |
 | **属性图** | 图类型(p/np/c/u) + 计数列 + 样本量列(c 图无) + 分组聚合 + 规则集 | SVG 阶梯限控制图 + CL/UCL/LCL 摘要（p 图百分数、变 n 显示区间）+ 违规表 + 近似警告 |
 | **Type-1 量具** | 测量列 + 参考值 + USL + LSL + 分辨率 | Cg/Cgk/偏差/t/95%CI 表 + 三色判定 badge |
 | **Gage R&R** | 零件列 + 操作者列 + 测量值列 + 方法(ANOVA/均值极差) + USL/LSL | EV/AV/GRR/PV/TV 表 + %Contribution/%StudyVar/%Tolerance + ndc + AIAG 判定 |
@@ -178,6 +216,16 @@ np/c 收到变 n。
   否则跨表查询引用不存在的列直接报错。
 - **p 图百分数语义**：CL/UCL/LCL 显示为 `2.83%`；变 n 时压缩为区间 `UCL=5.35%–7.78%`。
   u 图是「缺陷数/单位」，**不**用百分数。
+
+SPC 子面板的 Phase I/II 冻结交互要点：
+- **「定限基期」输入 + 「冻结控制限（Phase II）」按钮**：I-MR 填基期观测数、
+  子组图填基期子组数；冻结后按钮换成「基期 N 组 · 时间戳」badge + 「解除冻结」。
+- **Phase II 计算链**：`chartResult` memo 在 `frozen` 分支只取后段数据建图，
+  再 `applyFrozenVariables()` 换上冻结限 → 判异管线不变；能力指数对后段数据计算，
+  组内 σ 用冻结值（合同口径）。
+- **冻结是「合同」→ 抽样方案改变即失效**：`useEffect` 监听图类型 / 子组大小 / 列，
+  任一变化自动解除冻结；基期输入框在冻结态禁用。
+- **错误路径全部内联提示**（`p.error`）：基期 <2、Phase II 观测不足 2、基期退化（全同数据）。
 
 UI 工程要点：
 - **按需查询**：Gage R&R 长格式数据仅在切到 `gagerr` 子标签时拉取（`subTab` 条件守卫），避免首屏无效查询。
@@ -221,7 +269,18 @@ UI 工程要点：
 ū 期望值算错、警告用例选错数据、二项参考值手算错），内核逻辑零改动——
 用 `node -e` 独立重算参考值后修正断言。
 
-### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **10 项**全绿）
+### 5.2b Phase I/II 内核单测（`test_phase.mjs`，**36 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① I-MR 冻结/应用 | 冻结值 = 基期 CL/UCL/LCL/σ、`applyFrozenVariables` 点统计量不动仅换限、kind/属性不匹配抛错 |
+| ② **核心对照组** | 同一段漂移数据：**冻结限判 7 违规**（WE1/WE2/WE3/WE4/N2）vs **自身重算限判 0 违规** —— 钉死「不冻结即失去意义」 |
+| ③ X̄-R | R 图限（R̄/UCL/LCL）随 `dispersion` 一同冻结与还原 |
+| ④ p 图变 n | 逐点数值断言 `CL=冻结p̄`、`UCL=p̄+3√(p̄(1−p̄)/nᵢ)`；p 从 0.02 恶化至 0.06 → 冻结限抓 5 违规 vs 自身限 0 |
+| ⑤ np / c / u | np 恒 `CL=p̄·100`；np 变 n 抛错（脏点在构造后注入，绕过构造函数的第一道防线验证 `apply` 的二道）；c 图 99 缺陷触发 WE1；u 图变区域逐点限 |
+| ⑥ 退化与切分 | 全同数据冻结抛错、c̄=0 应用抛错、`splitBySubgroups`/`splitByCount` 边界、`frozenLimitsLabel` 人读格式 |
+
+### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **10 项** + `e2e_phase.mjs` **21 项**全绿）
 
 Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）：
 
@@ -247,6 +306,17 @@ Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）�
 4. 警告区结构（触发逻辑由内核单测覆盖）
 ```
 
+`e2e_phase.mjs`（21 项）：
+```
+数据：I-MR 基期 30 点 ≈50±1（受控）+ 后段 15 点漂移至 ≈52（合成均值差 >0.5 有守卫断言）
+1. 导入 → 全量重算基线：冻结控件可见、无 Phase II 徽章、N=45
+2. 基期填 30 → 点冻结：「冻结限 · Phase II」徽章、基期 badge、输入禁用、
+   N=15（仅后段画点）、CL=50.192=基期均值（明确区别于全量 50.863）
+3. 漂移被抓：badge=不受控（7 违规）、违规表含 WE3/WE4/N2 同侧 run、Phase II 模式提示
+4. 解除冻结：徽章消失、N=45、CL 变回全量均值 50.863
+5. 错误路径：基期=1 → 「基期至少 2 个子组」；基期=44 → 「Phase II 观测不足 2 个」
+```
+
 桌面实测（`e2e_quality_desktop.mjs`，CDP 9222 连真实 Tauri WebView2 窗口）已含
 Type-1 / GRR / 属性图全链路与截图。
 
@@ -256,10 +326,11 @@ Type-1 / GRR / 属性图全链路与截图。
 |---|---|
 | `npm run test:spc` | **99/99** |
 | `npm run test:attribute` | **48/48** |
-| `npm run test:e2e:suite` | **7/7** |
+| `npm run test:phase` | **36/36** |
+| `npm run test:e2e:suite` | **8/8** |
 | `npm run verify:all` | **exit 0**（typecheck + build + Phase 0 + 全部单测 + S5 + 合规） |
 
-e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / **`attribute`(10 新增)**。
+e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(10) / **`phase`(21 新增)**。
 
 ---
 
@@ -280,12 +351,14 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
 - 计量控制图仅支持**等子组**（变限 X̄-R/S 图暂不支持；属性图已支持变 n）。
 - Gage R&R 仅支持**平衡**数据（每零件×操作者相同重复次数），不平衡数据抛错。
 - Type-1 / Gage R&R 的 %Tolerance 需手动填 USL/LSL（未从列元数据自动带出）。
-- 属性图未做 Phase I 定限冻结、laney u′/p′ 图（过散数据）、P 图精确限（Binomial limit）。
+- 属性图未做 laney u′/p′ 图（过散数据）、P 图精确限（Binomial limit）。
+  ~~Phase I 定限冻结~~ ✅ 已完成（计量 + 属性内核均支持；UI 目前接入 SPC 计量图，
+  属性图子面板的冻结按钮待后续切片补）。
 
 **Phase 2 质量工程后续待做**
 - ~~扩展控制图：p/np/c/u 属性图~~ ✅ 已完成；剩余：I-MR-S、变限计量图、moving range 子组。
 - MSA 扩展：交叉 Gage R&R 增量法、线性度/偏倚研究、属性一致性分析（Kappa）。
-- Phase I/II 控制图：从稳定基期定限 → 冻结 → 判后续数据。
+- ~~Phase I/II 控制图：从稳定基期定限 → 冻结 → 判后续数据~~ ✅ 已完成（`phase.ts` + SPC UI + 36 单测 + 21 e2e）。
 - 规格限从列元数据自动带出（省去手动填写）。
 - 图形增强：Pareto / 因果(鱼骨)图。
 - **DOE 设计向导**（另一条主线，须先攻 webR 浏览器化）。

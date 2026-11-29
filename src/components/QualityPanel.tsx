@@ -20,6 +20,10 @@ import {
   imrChart, xbarRChart, xbarSChart, capability, sliceSubgroups, type ControlChart,
 } from '../lib/qe/spcCore';
 import { evaluateRules, type RuleSet, type RuleEvaluation } from '../lib/qe/rules';
+import {
+  freezeVariables, applyFrozenVariables, splitBySubgroups,
+  frozenLimitsLabel, type FrozenLimits,
+} from '../lib/qe/phase';
 import { type1GageStudy, crossedGageRR, type Type1Result, type GageRRResult } from '../lib/qe/msa';
 import AttributeSubPanel from './AttributeSubPanel';
 
@@ -56,6 +60,10 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [ruleSet, setRuleSet] = useState<RuleSet>('all');
   const [usl, setUsl] = useState<string>('');
   const [lsl, setLsl] = useState<string>('');
+  // Phase I/II 定限冻结：frozen=null 为普通模式（限随数据重算）
+  const [frozen, setFrozen] = useState<FrozenLimits | null>(null);
+  const [basisInput, setBasisInput] = useState<string>('20');
+  const [freezeMsg, setFreezeMsg] = useState<string | null>(null);
 
   // ── Type-1 参数 ───────────────────────────────────────────────────
   const [type1Col, setType1Col] = useState<string>('');
@@ -132,9 +140,55 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
 
   // ── 计算结果（memo）────────────────────────────────────────────────
 
+  // 冻结限是「合同」：图类型 / 子组大小变了即抽样方案变了，自动解除冻结
+  useEffect(() => { setFrozen(null); setFreezeMsg(null); }, [chartKind, subgroupSize, selectedCol]);
+
+  // 当前图可冻结的最大基期子组数
+  const maxBasisSubgroups = useMemo(() => {
+    if (chartKind === 'i-mr') return Math.floor(data.length / 2);
+    const totalSG = Math.floor(data.length / subgroupSize);
+    return Math.floor(totalSG / 2);
+  }, [data, chartKind, subgroupSize]);
+
+  const handleFreeze = () => {
+    setFreezeMsg(null);
+    try {
+      const basis = Number(basisInput);
+      if (!Number.isFinite(basis) || basis < 2) { setFreezeMsg('基期至少 2 个子组'); return; }
+      let baseChart: ControlChart;
+      if (chartKind === 'i-mr') {
+        if (data.length - basis < 2) { setFreezeMsg('Phase II 观测不足 2 个'); return; }
+        baseChart = imrChart(data.slice(0, basis));
+      } else {
+        const { base } = splitBySubgroups(data, subgroupSize, basis);
+        const sgs = sliceSubgroups(base, subgroupSize).subgroups;
+        baseChart = chartKind === 'xbar-r' ? xbarRChart(sgs) : xbarSChart(sgs);
+      }
+      setFrozen(freezeVariables(baseChart));
+    } catch (e) { setFreezeMsg(String(e instanceof Error ? e.message : e)); }
+  };
+
   const chartResult = useMemo(() => {
     if (data.length < 2) return null;
     try {
+      if (frozen) {
+        // Phase II 模式：后段数据画点，限用冻结值；基期段仅画分隔线前参考
+        const cut = frozen.subgroupSize === 1
+          ? frozen.basisSubgroups
+          : frozen.basisSubgroups * frozen.subgroupSize;
+        if (data.length - cut < 2) return null;
+        const p2 = data.slice(cut);
+        let p2Chart: ControlChart;
+        if (chartKind === 'i-mr') p2Chart = imrChart(p2);
+        else {
+          const sgs = sliceSubgroups(p2, subgroupSize).subgroups;
+          if (sgs.length < 1) return null;
+          p2Chart = chartKind === 'xbar-r' ? xbarRChart(sgs) : xbarSChart(sgs);
+        }
+        const chart = applyFrozenVariables(p2Chart, frozen);
+        const rules = evaluateRules(chart.points, chart.centerLine, chart.ucl, chart.lcl, ruleSet);
+        return { chart, rules, splitIndex: null as number | null };
+      }
       let chart: ControlChart;
       if (chartKind === 'i-mr') chart = imrChart(data);
       else {
@@ -143,9 +197,9 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
         chart = chartKind === 'xbar-r' ? xbarRChart(subgroups) : xbarSChart(subgroups);
       }
       const rules = evaluateRules(chart.points, chart.centerLine, chart.ucl, chart.lcl, ruleSet);
-      return { chart, rules };
+      return { chart, rules, splitIndex: null as number | null };
     } catch { return null; }
-  }, [data, chartKind, subgroupSize, ruleSet]);
+  }, [data, chartKind, subgroupSize, ruleSet, frozen]);
 
   const capResult = useMemo(() => {
     if (data.length < 2) return null;
@@ -154,12 +208,18 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     if (uslV === undefined && lslV === undefined) return null;
     if ((uslV !== undefined && Number.isNaN(uslV)) || (lslV !== undefined && Number.isNaN(lslV))) return null;
     try {
-      const chart = chartKind === 'i-mr' ? imrChart(data)
-        : chartKind === 'xbar-r' ? xbarRChart(sliceSubgroups(data, subgroupSize).subgroups)
-        : xbarSChart(sliceSubgroups(data, subgroupSize).subgroups);
-      return capability(data, { usl: uslV, lsl: lslV }, chart.sigmaWithin);
+      // Phase II 模式：对后段数据算能力，组内 σ 用冻结值（合同口径）
+      const src = frozen ? data.slice(frozen.subgroupSize === 1
+        ? frozen.basisSubgroups
+        : frozen.basisSubgroups * frozen.subgroupSize) : data;
+      if (src.length < 2) return null;
+      const chart = chartKind === 'i-mr' ? imrChart(src)
+        : chartKind === 'xbar-r' ? xbarRChart(sliceSubgroups(src, subgroupSize).subgroups)
+        : xbarSChart(sliceSubgroups(src, subgroupSize).subgroups);
+      const sigmaW = frozen ? frozen.sigmaWithin : chart.sigmaWithin;
+      return capability(src, { usl: uslV, lsl: lslV }, sigmaW);
     } catch { return null; }
-  }, [data, usl, lsl, chartKind, subgroupSize]);
+  }, [data, usl, lsl, chartKind, subgroupSize, frozen]);
 
   const type1Result = useMemo(() => {
     if (data.length < 10) return null;
@@ -256,7 +316,34 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
                 <input className="tbl-name" value={usl} onChange={(e) => setUsl(e.target.value)} placeholder="上规格限" style={{ width: 100 }} />
               </div>
 
-              {chartResult && <ControlChartView chart={chartResult.chart} rules={chartResult.rules} />}
+              {/* Phase I/II 定限冻结 */}
+              <div className="demo-controls">
+                <label className="demo-label">定限基期</label>
+                <input
+                  className="tbl-name" value={basisInput}
+                  onChange={(e) => setBasisInput(e.target.value)}
+                  placeholder={chartKind === 'i-mr' ? '基期观测数' : '基期子组数'}
+                  style={{ width: 100 }} disabled={frozen !== null}
+                />
+                {!frozen ? (
+                  <button className="seg" onClick={handleFreeze} disabled={maxBasisSubgroups < 2}>
+                    冻结控制限（Phase II）
+                  </button>
+                ) : (
+                  <>
+                    <span className="badge ok">{frozenLimitsLabel(frozen)}</span>
+                    <button className="seg" onClick={() => { setFrozen(null); setFreezeMsg(null); }}>解除冻结</button>
+                  </>
+                )}
+              </div>
+              {freezeMsg && <p className="error" style={{ margin: '2px 0' }}>{freezeMsg}</p>}
+              <p className="hint" style={{ marginTop: 4, fontSize: 11 }}>
+                {frozen
+                  ? `Phase II 模式：仅监控第 ${frozen.basisSubgroups + 1} 个${chartKind === 'i-mr' ? '观测' : '子组'}起的数据，控制限固定为基期值（不随新数据重算）。`
+                  : `Phase I：以上方前 N 个${chartKind === 'i-mr' ? '观测' : '子组'}为稳定基期建立并冻结控制限，随后监控后续数据（当前最多可取 ${Math.max(0, maxBasisSubgroups)} 个）。图类型或子组大小改变会自动解除冻结。`}
+              </p>
+
+              {chartResult && <ControlChartView chart={chartResult.chart} rules={chartResult.rules} frozen={frozen !== null} />}
               {capResult && <CapabilityView cap={capResult} />}
             </>
           )}
@@ -347,7 +434,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
 
 // ── 控制图子视图 ──────────────────────────────────────────────────────
 
-function ControlChartView({ chart, rules }: { chart: ControlChart; rules: RuleEvaluation }) {
+function ControlChartView({ chart, rules, frozen = false }: { chart: ControlChart; rules: RuleEvaluation; frozen?: boolean }) {
   const flagged = new Set(rules.flaggedIndices);
   const nPoints = chart.points.length;
   const W = 680, H = 200, PAD_L = 60, PAD_R = 20, PAD_T = 20, PAD_B = 30;
@@ -367,6 +454,7 @@ function ControlChartView({ chart, rules }: { chart: ControlChart; rules: RuleEv
     <div>
       <div className="demo-controls" style={{ marginTop: 12 }}>
         <span className={verdictCls}>{verdictLabel}</span>
+        {frozen && <span className="badge" style={{ background: '#2b3b55', color: '#9fc3ee' }}>冻结限 · Phase II</span>}
         <span className="demo-label">CL={chart.centerLine.toFixed(3)}</span>
         <span className="demo-label">UCL={chart.ucl.toFixed(3)}</span>
         <span className="demo-label">LCL={chart.lcl.toFixed(3)}</span>
