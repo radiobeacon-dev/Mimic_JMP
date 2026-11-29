@@ -12,7 +12,7 @@
 // 纯 JS 内核（spcCore.ts / rules.ts / msa.ts），数据不进 WASM（架构原则①）。
 import { useEffect, useMemo, useState } from 'react';
 import { getBrowserDuckDb } from '../lib/duckdbBrowser';
-import { describeTable, materialize, type ColumnInfo } from '../lib/dataLayer';
+import { describeTable, materialize, quoteIdent, type ColumnInfo } from '../lib/dataLayer';
 import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 import { type SelectionStore } from '../lib/selection';
 import {
@@ -91,9 +91,10 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
         if (!selectedCol && num.length > 0) setSelectedCol(num[0]);
         if (!type1Col && num.length > 0) setType1Col(num[0]);
         if (!valueCol && num.length > 0) setValueCol(num[0]);
-        // 拉控制图用的数值列
+        // 拉控制图用的数值列（quoteIdent 防特殊符号列名解析错误）
+        const col = selectedCol || num[0];
         const res = materialize(await ddb.conn.query(
-          `SELECT "${selectedCol || num[0]}" AS v FROM "${table}" WHERE "${selectedCol || num[0]}" IS NOT NULL`
+          `SELECT ${quoteIdent(col)} AS v FROM ${quoteIdent(table)} WHERE ${quoteIdent(col)} IS NOT NULL`
         ));
         const vals: number[] = res.rows.map((row) => Number(row.v)).filter((v) => Number.isFinite(v));
         setData(vals);
@@ -113,9 +114,10 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     (async () => {
       try {
         const ddb = await getBrowserDuckDb();
+        // quoteIdent 防特殊符号列名解析错误（空格 / # / / 等字符）
         const res = materialize(await ddb.conn.query(
-          `SELECT "${partCol}" AS part, "${operatorCol}" AS operator, "${valueCol}" AS value
-           FROM "${table}" WHERE "${valueCol}" IS NOT NULL`
+          `SELECT ${quoteIdent(partCol)} AS part, ${quoteIdent(operatorCol)} AS operator, ${quoteIdent(valueCol)} AS value
+           FROM ${quoteIdent(table)} WHERE ${quoteIdent(valueCol)} IS NOT NULL`
         ));
         if (!cancelled) setRawRows(res.rows);
       } catch (e) {

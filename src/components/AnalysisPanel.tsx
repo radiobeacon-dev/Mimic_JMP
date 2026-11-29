@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { compile } from 'vega-lite';
 import vegaEmbed from 'vega-embed';
 import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
-import { describeTable, materialize, type ColumnInfo } from '../lib/dataLayer';
+import { describeTable, materialize, quoteIdent, type ColumnInfo } from '../lib/dataLayer';
 import {
   describeColumn, fitYByX, correlationMatrix, fdistribQuantile, linearRegression,
   type DescribeStats, type FitYByXResult, type CorrelationResult, type LinearRegressionResult,
@@ -101,7 +101,7 @@ export default function AnalysisPanel({ store }: Props) {
     (async () => {
       try {
         const ddb = await getBrowserDuckDb();
-        const res = materialize(await ddb.conn.query(`SELECT * FROM "${table}" LIMIT 500`));
+        const res = materialize(await ddb.conn.query(`SELECT * FROM ${quoteIdent(table)} LIMIT 500`));
         if (!cancelled) setRows(res.rows);
       } catch (e) {
         if (!cancelled) setError(String(e));

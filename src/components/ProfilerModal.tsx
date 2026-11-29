@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { compile } from 'vega-lite';
 import vegaEmbed from 'vega-embed';
 import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
-import { describeTable, materialize, type ColumnInfo } from '../lib/dataLayer';
+import { describeTable, materialize, quoteIdent, type ColumnInfo } from '../lib/dataLayer';
 import {
   fitModel, predictModel, steepestAscent, type FitResult, type ModelRow, type ModelOrder,
 } from '../lib/profiler';
@@ -102,7 +102,7 @@ export default function ProfilerModal({ open, onClose }: Props) {
     (async () => {
       try {
         const ddb = await getBrowserDuckDb();
-        const res = await ddb.conn.query(`SELECT * FROM "${activeTableStore.get()}"`);
+        const res = await ddb.conn.query(`SELECT * FROM ${quoteIdent(activeTableStore.get())}`);
         const mat = materialize(await res);
         const rows: ModelRow[] = mat.rows.map((r) => {
           const row: ModelRow = {};

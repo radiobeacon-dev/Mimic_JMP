@@ -30,7 +30,8 @@ console.log(`  page url: ${page.url()}`);
 let shot = 0;
 async function snap(name) {
   shot++;
-  const path = `spike/results/desktop_${String(shot).padStart(2, '0')}_${name}.png`;
+  // 用 ROOT 绝对路径——桌面 CDP 进程的 cwd 不是项目根，相对路径会落到 tools/spike/
+  const path = join(ROOT, 'spike', 'results', `desktop_${String(shot).padStart(2, '0')}_${name}.png`);
   mkdirSync(join(ROOT, 'spike', 'results'), { recursive: true });
   try { await page.screenshot({ path, fullPage: false }); console.log(`  截图 ${path}`); }
   catch { console.log(`  (截图失败 ${name})`); }
