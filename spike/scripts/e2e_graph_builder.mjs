@@ -175,17 +175,25 @@ async function runE2E() {
     check('DataTable 加载成功（总数 2,000）', dt.s.includes('2,000') || dt.s.includes('2000'), `dtHits="${dt.s}"`);
     check('框选后 DataTable 命中 < 2000', Number.isFinite(dt.n) && dt.n > 0 && dt.n < 2000, `dtHit=${dt.n}`);
 
-    // store 谓词更新：AnalysisPanel「当前命中」随框选重算（同 data / analysis 标签页共享 selection store）。
+    // store 谓词更新：AnalysisPanel 的 Distribution 摘要 n 行随框选重算。
+    // AnalysisPanel 没有 .demo-hits（那是 DataTable/Profiler 的），
+    // 它把命中数显示在 Distribution 摘要表的 n 行（第一个块 = Y 列）。
     const anCard = page.locator('section', { hasText: 'JMP 可配置' }).first();
-    let statsHits = '?';
+    const readAnN = async () => {
+      try {
+        const block = anCard.locator('.stats-block', { hasText: 'Distribution' }).first();
+        const row = block.locator('.stats-table tbody tr', { hasText: /^n/ }).first();
+        const txt = await row.locator('td').nth(1).innerText().catch(() => '?');
+        return parseInt(String(txt).replace(/[^\d]/g, ''), 10);
+      } catch { return NaN; }
+    };
     let statsN = NaN;
     for (let i = 0; i < 12; i++) {
-      statsHits = await anCard.locator('.demo-hits').first().innerText().catch(() => '?');
-      statsN = parseInt(String(statsHits).replace(/[^\d]/g, ''), 10);
+      statsN = await readAnN();
       if (Number.isFinite(statsN) && statsN > 0 && statsN < 2000) break;
       await page.waitForTimeout(500);
     }
-    check('框选后 AnalysisPanel 命中 < 2000', Number.isFinite(statsN) && statsN > 0 && statsN < 2000, `statsHits="${statsHits}"`);
+    check('框选后 AnalysisPanel 命中 < 2000', Number.isFinite(statsN) && statsN > 0 && statsN < 2000, `anN=${statsN}`);
 
     // ⑤ 槽位点击清除 → 提示出现
     await gb.locator('.gb-slot').nth(0).click();
