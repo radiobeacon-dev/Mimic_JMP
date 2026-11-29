@@ -23,6 +23,7 @@
     "test:demo": "node spike/scripts/test_demo_ssr.mjs",
     "test:e2e": "node spike/scripts/e2e_vega_linked.mjs --auto-server",
     "test:e2e:full": "node spike/scripts/e2e_full_workflow.mjs --auto-server",
+    "test:e2e:suite": "node spike/scripts/e2e_suite.mjs",
     "gen:mjmp": "node spike/scripts/gen_mjmp_report.mjs",
     "e2e:desktop": "node spike/scripts/e2e_desktop_cdp.mjs",
     "e2e:graphbuilder": "node spike/scripts/e2e_graphbuilder_cdp.mjs",

@@ -7,6 +7,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const AUTO_SERVER = process.argv.includes('--auto-server');
+// 用 127.0.0.1 而非 localhost：Windows 下 localhost 可能解析为 IPv6 ::1，
+// 而 Vite 只监听 IPv4 127.0.0.1，会报 ERR_CONNECTION_REFUSED。
 const URL = 'http://127.0.0.1:1420';
 const CAND = [
   process.env.EDGE_PATH,
@@ -31,10 +34,27 @@ async function startDevServer() {
     try { const r = await fetch(URL); if (r.ok) return vite; } catch {}
     await new Promise((r) => setTimeout(r, 1000));
   }
+  vite.kill();
   throw new Error('Vite 1420 未就绪');
 }
 
-const vite = await startDevServer();
+if (!browserPath) {
+  console.error('未找到浏览器可执行文件（Edge/Chrome）。可设 EDGE_PATH=... 后重试。');
+  process.exit(2);
+}
+
+let vite = null;
+try {
+  if (AUTO_SERVER) {
+    console.log('  [auto-server] 启动 Vite dev server…');
+    vite = await startDevServer();
+    console.log('  [auto-server] Vite 就绪');
+  }
+} catch (e) {
+  console.log(`  ✗ 异常：${e.message.split('\n')[0]}`);
+  process.exit(1);
+}
+
 const browser = await chromium.launch({ executablePath: browserPath, headless: true });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 const errors = [];
@@ -107,5 +127,5 @@ if (errors.length > 0) {
   console.log('⚠️ 页面错误：');
   errors.slice(0, 5).forEach((e) => console.log(`  - ${e.slice(0, 120)}`));
 }
-vite.kill();
-if (fail > 0) process.exit(1);
+if (vite) vite.kill();
+process.exit(fail > 0 ? 1 : 0);
