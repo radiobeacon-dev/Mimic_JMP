@@ -12,6 +12,7 @@ import ReportExport from './components/ReportExport';
 import DataImportPanel from './components/DataImportPanel';
 import DataCleanPanel from './components/DataCleanPanel';
 import AnalysisPanel from './components/AnalysisPanel';
+import ProfilerModal from './components/ProfilerModal';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / Parquet → DuckDB-Wasm', state: '内核+UI 已实现' },
@@ -42,7 +43,6 @@ const TABS: { id: TabId; label: string; hint: string }[] = [
   { id: 'linked', label: '联动', hint: 'Linked Brushing' },
   { id: 'report', label: '报告', hint: '.mjmp · 导出' },
 ];
-
 function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="row">
@@ -63,6 +63,7 @@ export default function App() {
   const [caps, setCaps] = useState<RuntimeCapabilities | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>('overview');
+  const [profilerOpen, setProfilerOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -104,6 +105,16 @@ export default function App() {
             <span className="menu-hint">{t.hint}</span>
           </button>
         ))}
+
+        <button
+          className="menu-tab profiler-btn"
+          aria-haspopup="dialog"
+          data-tab="profiler"
+          onClick={() => setProfilerOpen(true)}
+        >
+          Profiler
+          <span className="menu-hint">响应曲面 · 弹窗</span>
+        </button>
       </nav>
 
       <main className="grid tabpanel" role="tabpanel">
@@ -230,6 +241,7 @@ export default function App() {
         )}
       </main>
 
+      <ProfilerModal open={profilerOpen} onClose={() => setProfilerOpen(false)} />
       <footer className="footer">
         <span>项目自有代码 AGPL-3.0-or-later；随包分发的 R 组件见 spike/THIRD-PARTY-NOTICES.md</span>
         <span>Phase 0：S1/S2/S3/S4/S6 全 GO · 39 项检查 · S5 已实测 GO（p95 50.8ms）</span>

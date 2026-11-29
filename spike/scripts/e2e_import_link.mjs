@@ -74,8 +74,10 @@ const switchTab = async (tabId) => {
 // ── 1. 初始：demo_runs 活动表 ───────────────────────────────────────
 console.log('\n--- 1. 初始 demo_runs ---');
 await page.waitForTimeout(3000);
-await switchTab('data');
-const dtTitle0 = await page.locator('section', { has: page.locator('h2', { hasText: '数据表' }) }).locator('h2').first().textContent();
+// DataTable 在 analysis 标签页（与 AnalysisPanel / GraphBuilder 同屏，便于 link-brushing）
+const dtTitle0 = await switchTab('analysis').then(() =>
+  page.locator('section', { has: page.locator('h2', { hasText: '数据表' }) }).locator('h2').first().textContent(),
+);
 check('初始活动表 = demo_runs', dtTitle0.includes('demo_runs'), dtTitle0 || '(空)');
 // 数据表应有 temp/yield/tool 列（DataTable 异步 DuckDB 查询，等表头渲染）
 await page.locator('section', { has: page.locator('h2', { hasText: '数据表' }) })
@@ -85,6 +87,7 @@ check('数据表列含 temp', dtCols0.some((c) => c.includes('temp')), dtCols0.j
 
 // ── 2. 导入 CSV（用 setInputFiles 喂一个临时 CSV）───────────────────
 console.log('\n--- 2. 导入 CSV ---');
+await switchTab('data'); // DataImportPanel 在 data 标签页
 // 造一个 4 列的 CSV（X/Y/UNIT#/Ball_Value，模仿截图）
 const csvPath = join(ROOT, '.workbuddy', 'tmp', 'link_test.csv');
 const { mkdirSync, writeFileSync } = await import('node:fs');
@@ -108,16 +111,16 @@ const diMsg = await di.locator('.hint.ok').textContent().catch(() => '');
 check('导入成功提示', diMsg.includes('50'), diMsg || '(空)');
 
 // ── 3. 数据表联动：切到 link_test，列变 X/Y/Ball_Value ─────────────
+// DataTable 在 analysis 标签页，切过去看联动结果
 console.log('\n--- 3. 数据表联动 ---');
-await page.waitForTimeout(2000);
+await switchTab('analysis');
 const dtTitle1 = await page.locator('section', { has: page.locator('h2', { hasText: '数据表' }) }).locator('h2').first().textContent();
 check('活动表已切到 link_test', dtTitle1.includes('link_test'), dtTitle1 || '(空)');
 const dtCols1 = await page.locator('section', { has: page.locator('h2', { hasText: '数据表' }) }).locator('.datatable thead th').allTextContents();
 check('数据表列已变（X/Y/Ball_Value）', dtCols1.some((c) => c.includes('X')) && dtCols1.some((c) => c.includes('Ball_Value')), dtCols1.join(','));
 
-// ── 4. AnalysisPanel 联动 ───────────────────────────────────────────
+// ── 4. AnalysisPanel 联动（同 analysis 标签页）────────────────────────
 console.log('\n--- 4. AnalysisPanel 联动 ---');
-await switchTab('analysis');
 await page.waitForTimeout(3500);
 const an = page.locator('section', { has: page.locator('h2', { hasText: 'JMP 可配置' }) });
 const anTitle = await an.locator('h2').first().textContent();
@@ -127,9 +130,10 @@ check('AnalysisPanel Y 选择器已更新', yDefault.length > 0, `Y=${yDefault}`
 
 // ── 5. 回归：回到 demo_runs ─────────────────────────────────────────
 console.log('\n--- 5. 回归 demo_runs ---');
-await switchTab('data');
+await switchTab('data'); // 「载入 demo 数据」按钮在 data 标签页的 DataImportPanel
 await di.locator('button', { hasText: '载入 demo 数据' }).click();
 await page.waitForTimeout(3500);
+await switchTab('analysis'); // DataTable 在 analysis 标签页
 const dtTitle2 = await page.locator('section', { has: page.locator('h2', { hasText: '数据表' }) }).locator('h2').first().textContent();
 check('回到 demo_runs', dtTitle2.includes('demo_runs'), dtTitle2 || '(空)');
 

@@ -80,7 +80,9 @@ const switchTab = async (tabId) => {
   await page.locator(`.menu-tab[data-tab="${tabId}"]`).click();
   await page.waitForTimeout(600);
 };
-check('顶部菜单 5 个标签页', (await page.locator('.menu-tab').count()) === 5, `${await page.locator('.menu-tab').count()} 个`);
+// 5 个真实标签页（role="tab"），Profiler 是弹窗触发按钮（aria-haspopup="dialog"），不计入
+check('顶部菜单 5 个标签页', (await page.locator('.menu-tab[role="tab"]').count()) === 5, `${await page.locator('.menu-tab[role="tab"]').count()} 个标签页`);
+check('Profiler 弹窗触发按钮', await page.locator('.menu-tab.profiler-btn').isVisible());
 
 // ── 2. DataImportPanel ──────────────────────────────────────────────────
 console.log('\n--- 2. DataImportPanel ---');
