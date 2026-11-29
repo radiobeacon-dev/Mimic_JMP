@@ -1,22 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 质量工程面板 —— 控制图 + 判异规则高亮 + 过程能力 + Type-1 量具 + Gage R&R。
+// 质量工程面板 —— SPC 控制图 + 判异规则 + 过程能力 + Type-1 量具研究 + Gage R&R。
 // 对应 DEVELOPMENT_PLAN.md §Phase 2「质量工程」。
 //
-// 数据源：activeTableStore + selectionStore（同所有分析面板）。
+// 三个子面板（子标签页切换）：
+//   · SPC：控制图 + 判异规则高亮 + 过程能力（Cp/Cpk/Pp/Ppk）
+//   · Type-1：单件重复测量 Cg/Cgk + 偏差 t 检验 + 置信区间（Bosch/VDA5）
+//   · Gage R&R：零件×操作者×重复交叉分析（AIAG ANOVA / 均值极差法）
+//
+// 数据源：activeTableStore（同所有分析面板）。
 // 纯 JS 内核（spcCore.ts / rules.ts / msa.ts），数据不进 WASM（架构原则①）。
 import { useEffect, useMemo, useState } from 'react';
 import { getBrowserDuckDb } from '../lib/duckdbBrowser';
-import { describeTable, type ColumnInfo } from '../lib/dataLayer';
+import { describeTable, materialize, type ColumnInfo } from '../lib/dataLayer';
 import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 import { type SelectionStore } from '../lib/selection';
 import {
   imrChart, xbarRChart, xbarSChart, capability, sliceSubgroups, type ControlChart,
 } from '../lib/qe/spcCore';
 import { evaluateRules, type RuleSet, type RuleEvaluation } from '../lib/qe/rules';
+import { type1GageStudy, crossedGageRR, type Type1Result, type GageRRResult } from '../lib/qe/msa';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 type ChartKind = 'i-mr' | 'xbar-r' | 'xbar-s';
+type QeSubTab = 'spc' | 'type1' | 'gagerr';
+type GageRRMethod = 'anova' | 'average-range';
+
+const QE_SUB_TABS: { id: QeSubTab; label: string; hint: string }[] = [
+  { id: 'spc', label: 'SPC 控制图', hint: '控制图 · 判异 · 能力' },
+  { id: 'type1', label: 'Type-1 量具', hint: 'Cg / Cgk · 偏差检验' },
+  { id: 'gagerr', label: 'Gage R&R', hint: 'EV · AV · GRR · ndc' },
+];
+
+const VERDICT_LABEL: Record<string, string> = {
+  acceptable: '可接受（≤10%）',
+  marginal: '有条件接受（10–30%）',
+  unacceptable: '不可接受（>30%）',
+};
 
 export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [table, setTable] = useState<string>(() => activeTableStore.get());
@@ -24,22 +44,40 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<number[]>([]);
+  const [subTab, setSubTab] = useState<QeSubTab>('spc');
 
-  // 控制图参数
+  // ── SPC 参数 ──────────────────────────────────────────────────────
   const [chartKind, setChartKind] = useState<ChartKind>('i-mr');
   const [selectedCol, setSelectedCol] = useState<string>('');
   const [subgroupSize, setSubgroupSize] = useState<number>(5);
   const [ruleSet, setRuleSet] = useState<RuleSet>('all');
-
-  // 能力规格
   const [usl, setUsl] = useState<string>('');
   const [lsl, setLsl] = useState<string>('');
+
+  // ── Type-1 参数 ───────────────────────────────────────────────────
+  const [type1Col, setType1Col] = useState<string>('');
+  const [refValue, setRefValue] = useState<string>('');
+  const [type1Usl, setType1Usl] = useState<string>('');
+  const [type1Lsl, setType1Lsl] = useState<string>('');
+  const [resolution, setResolution] = useState<string>('0.001');
+
+  // ── Gage R&R 参数 ─────────────────────────────────────────────────
+  const [partCol, setPartCol] = useState<string>('');
+  const [operatorCol, setOperatorCol] = useState<string>('');
+  const [valueCol, setValueCol] = useState<string>('');
+  const [grrMethod, setGrrMethod] = useState<GageRRMethod>('anova');
+  const [grrUsl, setGrrUsl] = useState<string>('');
+  const [grrLsl, setGrrLsl] = useState<string>('');
+
+  // Gage R&R 长格式原始行缓存
+  const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
 
   useEffect(() => {
     const unsub: ActiveTableListener = (t) => setTable(t);
     return activeTableStore.subscribe(unsub);
   }, []);
 
+  // 描述表结构 + 首列数值数据（SPC / Type-1 用）
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -51,10 +89,13 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
         setCols(schema.columns);
         const num = schema.columns.filter((c) => NUMERIC.test(c.type)).map((c) => c.name);
         if (!selectedCol && num.length > 0) setSelectedCol(num[0]);
-        // 拉全部数值数据（控制图用）
-        const r = await ddb.conn.query(`SELECT "${selectedCol || num[0]}" AS v FROM "${table}" WHERE "${selectedCol || num[0]}" IS NOT NULL`);
-        const rows = (r as any).rows ?? [];
-        const vals: number[] = rows.map((row: any) => Number(row.v)).filter((v: number) => Number.isFinite(v));
+        if (!type1Col && num.length > 0) setType1Col(num[0]);
+        if (!valueCol && num.length > 0) setValueCol(num[0]);
+        // 拉控制图用的数值列
+        const res = materialize(await ddb.conn.query(
+          `SELECT "${selectedCol || num[0]}" AS v FROM "${table}" WHERE "${selectedCol || num[0]}" IS NOT NULL`
+        ));
+        const vals: number[] = res.rows.map((row) => Number(row.v)).filter((v) => Number.isFinite(v));
         setData(vals);
         setStatus('ready');
       } catch (e) {
@@ -64,7 +105,28 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     return () => { cancelled = true; };
   }, [table, selectedCol]);
 
-  // 控制图 + 判异规则
+  // Gage R&R：当切到该子标签或选择列变化时，拉长格式数据
+  useEffect(() => {
+    if (subTab !== 'gagerr') return;
+    if (!partCol || !operatorCol || !valueCol) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ddb = await getBrowserDuckDb();
+        const res = materialize(await ddb.conn.query(
+          `SELECT "${partCol}" AS part, "${operatorCol}" AS operator, "${valueCol}" AS value
+           FROM "${table}" WHERE "${valueCol}" IS NOT NULL`
+        ));
+        if (!cancelled) setRawRows(res.rows);
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [subTab, table, partCol, operatorCol, valueCol]);
+
+  // ── 计算结果（memo）────────────────────────────────────────────────
+
   const chartResult = useMemo(() => {
     if (data.length < 2) return null;
     try {
@@ -80,7 +142,6 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     } catch { return null; }
   }, [data, chartKind, subgroupSize, ruleSet]);
 
-  // 过程能力
   const capResult = useMemo(() => {
     if (data.length < 2) return null;
     const uslV = usl.trim() !== '' ? Number(usl) : undefined;
@@ -95,6 +156,37 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     } catch { return null; }
   }, [data, usl, lsl, chartKind, subgroupSize]);
 
+  const type1Result = useMemo(() => {
+    if (data.length < 10) return null;
+    const ref = Number(refValue);
+    const tUsl = Number(type1Usl);
+    const tLsl = Number(type1Lsl);
+    const res = Number(resolution);
+    if (Number.isNaN(ref) || Number.isNaN(tUsl) || Number.isNaN(tLsl)) return null;
+    if (tUsl - tLsl <= 0) return null;
+    try {
+      return type1GageStudy(data, ref, tUsl, tLsl, res || 0);
+    } catch { return null; }
+  }, [data, refValue, type1Usl, type1Lsl, resolution]);
+
+  const grrResult = useMemo(() => {
+    if (rawRows.length < 4) return null;
+    const gUsl = grrUsl.trim() !== '' ? Number(grrUsl) : undefined;
+    const gLsl = grrLsl.trim() !== '' ? Number(grrLsl) : undefined;
+    // 转换为 msa.ts 的 { part, operator, value } 形状
+    const msaData = rawRows.map((row) => ({
+      part: Number(row.part),
+      operator: Number(row.operator),
+      value: Number(row.value),
+    }));
+    // 过滤非法值
+    const clean = msaData.filter(d => Number.isFinite(d.part) && Number.isFinite(d.operator) && Number.isFinite(d.value));
+    if (clean.length < 4) return null;
+    try {
+      return crossedGageRR(clean, { method: grrMethod, usl: gUsl, lsl: gLsl });
+    } catch { return null; }
+  }, [rawRows, grrMethod, grrUsl, grrLsl]);
+
   const numCols = cols.filter((c) => NUMERIC.test(c.type));
 
   return (
@@ -103,54 +195,141 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
         质量工程 <span className="note">SPC · 判异规则 · 过程能力 · MSA</span>
       </h2>
 
+      {/* 子标签页 */}
+      <div className="demo-controls" style={{ marginBottom: 10, gap: 4 }}>
+        {QE_SUB_TABS.map(t => (
+          <button
+            key={t.id}
+            className={`seg ${subTab === t.id ? 'active' : ''}`}
+            data-qe-tab={t.id}
+            onClick={() => setSubTab(t.id)}
+          >
+            {t.label}
+            <span style={{ fontSize: 10, marginLeft: 4, opacity: 0.6 }}>{t.hint}</span>
+          </button>
+        ))}
+      </div>
+
       {status === 'loading' && <p className="hint">正在读取表 {table}…</p>}
       {status === 'error' && <p className="error">数据层错误：{error}</p>}
       {status === 'ready' && (
         <>
-          {/* 控制图参数 */}
-          <div className="demo-controls">
-            <label className="demo-label">列</label>
-            <select className="tbl-name" value={selectedCol} onChange={(e) => setSelectedCol(e.target.value)} style={{ width: 120 }}>
-              {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
-            </select>
-            <label className="demo-label">图类型</label>
-            <select className="tbl-name" value={chartKind} onChange={(e) => setChartKind(e.target.value as ChartKind)} style={{ width: 100 }}>
-              <option value="i-mr">I-MR</option>
-              <option value="xbar-r">X̄-R</option>
-              <option value="xbar-s">X̄-S</option>
-            </select>
-            {chartKind !== 'i-mr' && (
-              <>
-                <label className="demo-label">子组 n</label>
-                <select className="tbl-name" value={subgroupSize} onChange={(e) => setSubgroupSize(Number(e.target.value))} style={{ width: 60 }}>
-                  {[2,3,4,5,6,7,8,9,10].map(n => <option key={n} value={n}>{n}</option>)}
+          {/* ══ SPC 子面板 ══ */}
+          {subTab === 'spc' && (
+            <>
+              <div className="demo-controls">
+                <label className="demo-label">列</label>
+                <select className="tbl-name" value={selectedCol} onChange={(e) => setSelectedCol(e.target.value)} style={{ width: 120 }}>
+                  {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
                 </select>
-              </>
-            )}
-            <label className="demo-label">规则</label>
-            <select className="tbl-name" value={ruleSet} onChange={(e) => setRuleSet(e.target.value as RuleSet)} style={{ width: 160 }}>
-              <option value="western-electric">Western Electric (4)</option>
-              <option value="nelson">Nelson (8)</option>
-              <option value="all">全部（WE+Nelson）</option>
-            </select>
-          </div>
+                <label className="demo-label">图类型</label>
+                <select className="tbl-name" value={chartKind} onChange={(e) => setChartKind(e.target.value as ChartKind)} style={{ width: 100 }}>
+                  <option value="i-mr">I-MR</option>
+                  <option value="xbar-r">X̄-R</option>
+                  <option value="xbar-s">X̄-S</option>
+                </select>
+                {chartKind !== 'i-mr' && (
+                  <>
+                    <label className="demo-label">子组 n</label>
+                    <select className="tbl-name" value={subgroupSize} onChange={(e) => setSubgroupSize(Number(e.target.value))} style={{ width: 60 }}>
+                      {[2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  </>
+                )}
+                <label className="demo-label">规则</label>
+                <select className="tbl-name" value={ruleSet} onChange={(e) => setRuleSet(e.target.value as RuleSet)} style={{ width: 160 }}>
+                  <option value="western-electric">Western Electric (4)</option>
+                  <option value="nelson">Nelson (8)</option>
+                  <option value="all">全部（WE+Nelson）</option>
+                </select>
+              </div>
 
-          {/* 规格限输入 */}
-          <div className="demo-controls">
-            <label className="demo-label">LSL</label>
-            <input className="tbl-name" value={lsl} onChange={(e) => setLsl(e.target.value)} placeholder="下规格限" style={{ width: 100 }} />
-            <label className="demo-label">USL</label>
-            <input className="tbl-name" value={usl} onChange={(e) => setUsl(e.target.value)} placeholder="上规格限" style={{ width: 100 }} />
-          </div>
+              <div className="demo-controls">
+                <label className="demo-label">LSL</label>
+                <input className="tbl-name" value={lsl} onChange={(e) => setLsl(e.target.value)} placeholder="下规格限" style={{ width: 100 }} />
+                <label className="demo-label">USL</label>
+                <input className="tbl-name" value={usl} onChange={(e) => setUsl(e.target.value)} placeholder="上规格限" style={{ width: 100 }} />
+              </div>
 
-          {/* 控制图结果 */}
-          {chartResult && (
-            <ControlChartView chart={chartResult.chart} rules={chartResult.rules} />
+              {chartResult && <ControlChartView chart={chartResult.chart} rules={chartResult.rules} />}
+              {capResult && <CapabilityView cap={capResult} />}
+            </>
           )}
 
-          {/* 过程能力结果 */}
-          {capResult && (
-            <CapabilityView cap={capResult} />
+          {/* ══ Type-1 子面板 ══ */}
+          {subTab === 'type1' && (
+            <>
+              <div className="demo-controls">
+                <label className="demo-label">测量列</label>
+                <select className="tbl-name" value={type1Col} onChange={(e) => setType1Col(e.target.value)} style={{ width: 120 }}>
+                  {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+              </div>
+              <div className="demo-controls">
+                <label className="demo-label">参考值</label>
+                <input className="tbl-name" value={refValue} onChange={(e) => setRefValue(e.target.value)} placeholder="标准件真值" style={{ width: 100 }} />
+                <label className="demo-label">USL</label>
+                <input className="tbl-name" value={type1Usl} onChange={(e) => setType1Usl(e.target.value)} placeholder="上规格限" style={{ width: 90 }} />
+                <label className="demo-label">LSL</label>
+                <input className="tbl-name" value={type1Lsl} onChange={(e) => setType1Lsl(e.target.value)} placeholder="下规格限" style={{ width: 90 }} />
+                <label className="demo-label">分辨率</label>
+                <input className="tbl-name" value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="如 0.001" style={{ width: 80 }} />
+              </div>
+              <p className="hint" style={{ marginTop: 4 }}>
+                Type-1 量具研究：对同一标准件重复测量 ≥ 10 次（建议 ≥ 25 次）。
+                填入参考值与规格限后自动计算 Cg/Cgk，判断量具是否够精确。
+              </p>
+
+              {type1Result ? (
+                <Type1View t1={type1Result} />
+              ) : (
+                <p className="hint">请填写参考值 + USL + LSL（且 USL &gt; LSL），当前表至少 10 行数值数据。</p>
+              )}
+            </>
+          )}
+
+          {/* ══ Gage R&R 子面板 ══ */}
+          {subTab === 'gagerr' && (
+            <>
+              <div className="demo-controls">
+                <label className="demo-label">零件列</label>
+                <select className="tbl-name" value={partCol} onChange={(e) => setPartCol(e.target.value)} style={{ width: 110 }}>
+                  <option value="">— 选择 —</option>
+                  {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+                <label className="demo-label">操作者列</label>
+                <select className="tbl-name" value={operatorCol} onChange={(e) => setOperatorCol(e.target.value)} style={{ width: 110 }}>
+                  <option value="">— 选择 —</option>
+                  {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+                <label className="demo-label">测量值列</label>
+                <select className="tbl-name" value={valueCol} onChange={(e) => setValueCol(e.target.value)} style={{ width: 110 }}>
+                  <option value="">— 选择 —</option>
+                  {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+              </div>
+              <div className="demo-controls">
+                <label className="demo-label">方法</label>
+                <select className="tbl-name" value={grrMethod} onChange={(e) => setGrrMethod(e.target.value as GageRRMethod)} style={{ width: 150 }}>
+                  <option value="anova">ANOVA（推荐）</option>
+                  <option value="average-range">均值极差法</option>
+                </select>
+                <label className="demo-label">USL</label>
+                <input className="tbl-name" value={grrUsl} onChange={(e) => setGrrUsl(e.target.value)} placeholder="上规格限" style={{ width: 90 }} />
+                <label className="demo-label">LSL</label>
+                <input className="tbl-name" value={grrLsl} onChange={(e) => setGrrLsl(e.target.value)} placeholder="下规格限" style={{ width: 90 }} />
+              </div>
+              <p className="hint" style={{ marginTop: 4 }}>
+                Gage R&amp;R 交叉分析：数据须完全平衡（每零件×操作者相同重复次数）。
+                零件/操作者可为数值编码，测量值为连续值。
+              </p>
+
+              {grrResult ? (
+                <GageRRView grr={grrResult} />
+              ) : (
+                <p className="hint">请选择零件列 + 操作者列 + 测量值列（须完全平衡，每格≥2次重复）。</p>
+              )}
+            </>
           )}
         </>
       )}
@@ -163,7 +342,6 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
 function ControlChartView({ chart, rules }: { chart: ControlChart; rules: RuleEvaluation }) {
   const flagged = new Set(rules.flaggedIndices);
   const nPoints = chart.points.length;
-  // 渲染 SVG 控制图
   const W = 680, H = 200, PAD_L = 60, PAD_R = 20, PAD_T = 20, PAD_B = 30;
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
@@ -173,9 +351,7 @@ function ControlChartView({ chart, rules }: { chart: ControlChart; rules: RuleEv
   const vRange = vMax - vMin || 1;
   const xOf = (i: number) => PAD_L + (i / Math.max(1, nPoints - 1)) * plotW;
   const yOf = (v: number) => PAD_T + plotH - ((v - vMin) / vRange) * plotH;
-
   const pathD = chart.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
-
   const verdictLabel = rules.stable ? '受控' : `不受控（${rules.violations.length} 违规）`;
   const verdictCls = rules.stable ? 'badge ok' : 'badge warn';
 
@@ -189,22 +365,17 @@ function ControlChartView({ chart, rules }: { chart: ControlChart; rules: RuleEv
         <span className="demo-label">N={nPoints}</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
-        {/* 网格线 + 标注 */}
         {[chart.centerLine, chart.ucl, chart.lcl].map((v, i) => (
           <g key={i}>
             <line x1={PAD_L} x2={W - PAD_R} y1={yOf(v)} y2={yOf(v)} stroke={i === 0 ? '#4a90d9' : '#ff6b6b'} strokeDasharray={i === 0 ? '' : '4,3'} strokeWidth={1} />
             <text x={W - PAD_R + 2} y={yOf(v) + 3} fill="#8292aa" fontSize={9}>{v.toFixed(2)}</text>
           </g>
         ))}
-        {/* 数据折线 */}
         <path d={pathD} fill="none" stroke="#5ea5e6" strokeWidth={1.2} />
-        {/* 数据点（违规高亮） */}
         {chart.points.map((p, i) => (
           <circle key={i} cx={xOf(i)} cy={yOf(p.value)} r={flagged.has(i) ? 4 : 2.5} fill={flagged.has(i) ? '#ff4d4d' : '#5ea5e6'} stroke={flagged.has(i) ? '#ffaaaa' : 'none'} strokeWidth={flagged.has(i) ? 1 : 0} />
         ))}
       </svg>
-
-      {/* 违规详情表 */}
       {rules.violations.length > 0 && (
         <table className="stats-table" style={{ marginTop: 8 }}>
           <thead><tr><th>规则</th><th>名称</th><th>方向</th><th>受影响点</th><th>说明</th></tr></thead>
@@ -243,6 +414,178 @@ function CapabilityView({ cap }: { cap: ReturnType<typeof capability> }) {
           <tr><td>Cpk 95% CI</td><td colSpan={2}>{cap.cpkCi ? `[${cap.cpkCi.lower.toFixed(3)}, ${cap.cpkCi.upper.toFixed(3)}]（近似）` : '—'}</td></tr>
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// ── Type-1 量具研究子视图 ─────────────────────────────────────────────
+
+function Type1View({ t1 }: { t1: Type1Result }) {
+  const fmt = (v: number, d = 4) => Number.isFinite(v) ? v.toFixed(d) : '—';
+  const cgVerdict = t1.cg >= 1.33 ? 'ok' : t1.cg >= 1.0 ? 'warn' : 'err';
+  const cgLabel = t1.cg >= 1.33 ? '可接受（Cg≥1.33）' : t1.cg >= 1.0 ? '有条件（1.0≤Cg<1.33）' : '不可接受（Cg<1.0）';
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>Type-1 量具研究（Bosch/VDA 5）</h3>
+
+      {/* 判定 badge */}
+      <div className="demo-controls" style={{ marginBottom: 8 }}>
+        <span className={cgVerdict === 'ok' ? 'badge ok' : cgVerdict === 'warn' ? 'badge warn' : 'badge warn'}>
+          Cg {fmt(t1.cg, 4)} — {cgLabel}
+        </span>
+        <span className={t1.resolutionOk ? 'badge ok' : 'badge warn'}>
+          {t1.resolutionOk ? '✓ 分辨率充分' : '✗ 分辨率不足（%RE>10%）'}
+        </span>
+        <span className={t1.biasSignificant ? 'badge warn' : 'badge ok'}>
+          {t1.biasSignificant ? '✗ 偏差显著（p<0.05）' : '✓ 偏差不显著（p≥0.05）'}
+        </span>
+      </div>
+
+      <table className="stats-table">
+        <thead>
+          <tr><th>指标</th><th>值</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>n</td><td>{t1.n}</td><td>重复测量次数</td></tr>
+          <tr><td>均值</td><td>{fmt(t1.mean, 5)}</td><td>观测平均值</td></tr>
+          <tr><td>s（标准差）</td><td>{fmt(t1.s, 5)}</td><td>样本标准差（ddof=1）</td></tr>
+          <tr><td>参考值</td><td>{fmt(t1.refValue, 5)}</td><td>标准件真值</td></tr>
+          <tr><td>偏差 (bias)</td><td>{fmt(t1.bias, 5)}</td><td>均值 − 参考值</td></tr>
+          <tr><td>公差 T</td><td>{fmt(t1.tolerance, 5)}</td><td>USL − LSL</td></tr>
+          <tr className="strong">
+            <td>Cg</td>
+            <td><strong>{fmt(t1.cg, 4)}</strong></td>
+            <td>{t1.cgCi && `[${fmt(t1.cgCi.lower, 3)}, ${fmt(t1.cgCi.upper, 3)}] 95% CI`}</td>
+          </tr>
+          <tr className="strong">
+            <td>Cgk</td>
+            <td><strong>{fmt(t1.cgk, 4)}</strong></td>
+            <td>{t1.cgkCi && `[${fmt(t1.cgkCi.lower, 3)}, ${fmt(t1.cgkCi.upper, 3)}] 95% CI`}</td>
+          </tr>
+          <tr>
+            <td>t 统计量</td>
+            <td>{fmt(t1.tStat, 3)}</td>
+            <td>bias / (s/√n)</td>
+          </tr>
+          <tr>
+            <td>p 值（双侧）</td>
+            <td>{fmt(t1.tPValue, 5)}</td>
+            <td>偏差显著性（&lt;0.05 → 显著）</td>
+          </tr>
+          <tr>
+            <td>K / L</td>
+            <td>{t1.K}% / {t1.L}σ</td>
+            <td>Cg/Cgk 公式参数</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ── Gage R&R 子视图 ──────────────────────────────────────────────────
+
+function GageRRView({ grr }: { grr: GageRRResult }) {
+  const fmt = (v: number, d = 4) => Number.isFinite(v) ? v.toFixed(d) : '—';
+  const fmtPct = (v: number) => Number.isFinite(v) ? v.toFixed(2) + '%' : '—';
+  const verdictCls = grr.grrVerdict === 'acceptable' ? 'badge ok' : grr.grrVerdict === 'marginal' ? 'badge warn' : 'badge warn';
+  const ndcCls = grr.ndcOk ? 'badge ok' : 'badge warn';
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
+        Gage R&amp;R 交叉分析（{grr.method === 'anova' ? 'ANOVA' : '均值极差法'}）
+      </h3>
+
+      {/* 顶部 badge 判定 */}
+      <div className="demo-controls" style={{ marginBottom: 8 }}>
+        <span className={verdictCls}>
+          GRR %StudyVar = {fmtPct(grr.pctStudyVar.grr)} — {VERDICT_LABEL[grr.grrVerdict]}
+        </span>
+        <span className={ndcCls}>
+          ndc = {grr.ndc} {grr.ndcOk ? '✓（≥5）' : '✗（<5）'}
+        </span>
+      </div>
+
+      {/* 研究参数 */}
+      <p className="hint" style={{ margin: '4px 0' }}>
+        零件 p={grr.p} · 操作者 o={grr.o} · 重复 r={grr.r} · 数据条数={grr.p * grr.o * grr.r}
+      </p>
+
+      {/* 主结果表 */}
+      <table className="stats-table">
+        <thead>
+          <tr>
+            <th>来源</th>
+            <th>σ</th>
+            <th>%Contribution<br /><span style={{ fontSize: 9 }}>方差比（∑=100%）</span></th>
+            <th>%StudyVar<br /><span style={{ fontSize: 9 }}>σ 比</span></th>
+            {grr.pctTolerance.grr > 0 && <th>%Tolerance<br /><span style={{ fontSize: 9 }}>6σ/T</span></th>}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>EV（设备/重复性）</td>
+            <td>{fmt(grr.ev)}</td>
+            <td>{fmtPct(grr.pctContribution.ev)}</td>
+            <td>{fmtPct(grr.pctStudyVar.ev)}</td>
+            {grr.pctTolerance.grr > 0 && <td>—</td>}
+          </tr>
+          <tr>
+            <td>AV（评价人/再现性）</td>
+            <td>{fmt(grr.av)}</td>
+            <td>{fmtPct(grr.pctContribution.av)}</td>
+            <td>{fmtPct(grr.pctStudyVar.av)}</td>
+            {grr.pctTolerance.grr > 0 && <td>—</td>}
+          </tr>
+          <tr className="strong">
+            <td><strong>GRR（合计）</strong></td>
+            <td><strong>{fmt(grr.grr)}</strong></td>
+            <td><strong>{fmtPct(grr.pctContribution.grr)}</strong></td>
+            <td><strong>{fmtPct(grr.pctStudyVar.grr)}</strong></td>
+            {grr.pctTolerance.grr > 0 && <td><strong>{fmtPct(grr.pctTolerance.grr)}</strong></td>}
+          </tr>
+          <tr>
+            <td>PV（零件变异）</td>
+            <td>{fmt(grr.pv)}</td>
+            <td>{fmtPct(grr.pctContribution.pv)}</td>
+            <td>{fmtPct(grr.pctStudyVar.pv)}</td>
+            {grr.pctTolerance.grr > 0 && <td>{fmtPct(grr.pctTolerance.pv)}</td>}
+          </tr>
+          <tr>
+            <td>TV（总变异）</td>
+            <td>{fmt(grr.tv)}</td>
+            <td>100.00%</td>
+            <td>100.00%</td>
+            {grr.pctTolerance.grr > 0 && <td>—</td>}
+          </tr>
+        </tbody>
+      </table>
+
+      {/* ANOVA 交互信息 */}
+      {grr.method === 'anova' && grr.interactionPValue !== null && (
+        <div className="demo-controls" style={{ marginTop: 8 }}>
+          <span className="demo-label">
+            交互项 p 值 = {fmt(grr.interactionPValue, 4)}
+            {grr.interactionSignificant ? '（显著，p&lt;0.05）' : '（不显著，已合并入误差）'}
+          </span>
+        </div>
+      )}
+
+      {/* 警告 */}
+      {grr.warnings.length > 0 && (
+        <div style={{ marginTop: 8 }}>
+          {grr.warnings.map((w, i) => (
+            <p key={i} className="hint" style={{ color: '#e7a570', margin: '2px 0' }}>⚠ {w}</p>
+          ))}
+        </div>
+      )}
+
+      {/* 解读说明 */}
+      <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
+        AIAG 判定：GRR %StudyVar ≤ 10% 可接受 · ≤ 30% 有条件接受 · &gt; 30% 不可接受。
+        ndc ≥ 5 表示测量系统能分辨至少 5 个不同零件组。
+      </p>
     </div>
   );
 }
