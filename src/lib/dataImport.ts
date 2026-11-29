@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 数据导入：CSV / Parquet → DuckDB 表（Phase 1「数据层」）。
+// 数据导入：CSV / XLSX / Parquet → DuckDB 表（Phase 1「数据层」）。
 //
 // 实现策略（对齐架构原则①「数据不进 WASM，只在 DuckDB 里」）：
 //   · **CSV**：浏览器 FileReader 读文本 → `db.registerFileText()` 进 DuckDB
 //     虚拟文件系统 → `CREATE TABLE ... FROM read_csv_auto()`（DuckDB 原生列
 //     类型推断 + 分隔符/引号/缺失值处理）。**不**用 JS 逐行解析。
+//   · **XLSX**：自实现 ZIP + XML 解析（`./xlsx.ts`，纯 JS 零依赖，因 mvp
+//     bundle 未打包 excel extension 且运行时禁止联网装包）→ 转 CSV 文本 →
+//     走 read_csv_auto 建表（复用 CSV 路径，类型推断一致）。
 //   · **Parquet**：`db.registerFileBuffer()` 进虚拟文件系统 →
 //     `read_parquet()`（需 DuckDB 的 parquet extension；mvp bundle 可能未含，
 //     若报 "no extension" 则给出明确错误，不静默失败）。
@@ -18,6 +21,7 @@
 // 二者都实现 registerFileText / registerFileBuffer / dropFile。
 
 import { describeTable, type DuckDbConn } from './dataLayer.ts';
+import { parseXlsx, xlsxToCsv, type XlsxOptions } from './xlsx.ts';
 
 /**
  * 支持文件注册的最小 DuckDB 实例形状（浏览器 AsyncDuckDB 与 Node BlockingDuckDB 都满足）。
@@ -42,14 +46,15 @@ export interface ImportResult {
 }
 
 /** 文件类型（由扩展名判定）。 */
-export type ImportKind = 'csv' | 'parquet';
+export type ImportKind = 'csv' | 'xlsx' | 'parquet';
 
 /** 由文件扩展名判定导入类型。 */
 export function detectKind(fileName: string): ImportKind {
   const ext = fileName.split('.').pop()?.toLowerCase();
   if (ext === 'csv' || ext === 'tsv') return 'csv';
+  if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xls') return 'xlsx';
   if (ext === 'parquet' || ext === 'pq') return 'parquet';
-  throw new Error(`不支持的文件类型：.${ext}（仅支持 .csv / .tsv / .parquet）`);
+  throw new Error(`不支持的文件类型：.${ext}（仅支持 .csv / .tsv / .xlsx / .parquet）`);
 }
 
 /** 断言表名合法（与 dataLayer.assertIdent 同一字符集）。 */
@@ -62,7 +67,7 @@ function assertTable(table: string): string {
 
 /** 生成虚拟文件系统路径（避开根目录 / 保留字）。 */
 function vfsPath(table: string, kind: ImportKind): string {
-  return `/mnt/${table}.${kind === 'csv' ? 'csv' : 'parquet'}`;
+  return `/mnt/${table}.${kind === 'csv' ? 'csv' : kind === 'xlsx' ? 'csv' : 'parquet'}`;
 }
 
 /**
@@ -128,6 +133,50 @@ export async function importParquet(
 }
 
 /**
+ * 导入 XLSX 为 DuckDB 表。
+ *
+ * XLSX 无原生 DuckDB 读取器（mvp bundle 未打包 excel extension），故先在 JS 侧
+ * 解出表格（`./xlsx.ts`）转成 CSV 文本，再复用 CSV 路径（read_csv_auto 做列
+ * 类型推断）。**不**引入任何外部依赖。
+ *
+ * @param conn  已连接好的 DuckDB 连接
+ * @param db    DuckDB 实例（用于 registerFileText）
+ * @param bytes XLSX 二进制（ArrayBuffer 或 Uint8Array）
+ * @param table 目标表名
+ * @param opts  导入选项 + 工作表名（缺省取第一个）
+ */
+export async function importXlsx(
+  conn: DuckDbConn,
+  db: DuckDBInstance,
+  bytes: ArrayBuffer | Uint8Array,
+  table: string,
+  opts: { dropFirst?: boolean } & XlsxOptions = {},
+): Promise<ImportResult> {
+  assertTable(table);
+  if (!bytes) throw new Error('XLSX 内容为空');
+  const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  // 解 XLSX → CSV 文本
+  const parsed = parseXlsx(raw, { sheet: opts.sheet });
+  if (parsed.header.length === 0) throw new Error('XLSX 第一个工作表为空');
+  const csv = xlsxToCsv(parsed);
+  const path = vfsPath(table, 'xlsx');
+  if (opts.dropFirst) await conn.query(`DROP TABLE IF EXISTS "${table}"`);
+  await db.registerFileText(path, csv);
+  try {
+    await conn.query(`CREATE TABLE "${table}" AS SELECT * FROM read_csv_auto('${path}')`);
+    const schema = await describeTable(conn, table);
+    return {
+      table,
+      createSql: `CREATE TABLE "${table}" AS SELECT * FROM read_csv_auto('${path}')`,
+      columns: schema.columns.map((c) => c.name),
+      numRows: schema.numRows,
+    };
+  } finally {
+    try { await db.dropFile(path); } catch { /* 忽略 */ }
+  }
+}
+
+/**
  * 按文件类型分发（浏览器 File 读入后调）。
  *
  * @param conn   DuckDB 连接
@@ -140,12 +189,16 @@ export async function importFile(
   db: DuckDBInstance,
   file: { name: string; text?: string; buffer?: ArrayBuffer | Uint8Array },
   table: string,
-  opts: { dropFirst?: boolean } = {},
+  opts: { dropFirst?: boolean } & XlsxOptions = {},
 ): Promise<ImportResult> {
   const kind = detectKind(file.name);
   if (kind === 'csv') {
     if (file.text === undefined) throw new Error('CSV 导入需要 file.text');
     return importCsv(conn, db, file.text, table, opts);
+  }
+  if (kind === 'xlsx') {
+    if (file.buffer === undefined) throw new Error('XLSX 导入需要 file.buffer');
+    return importXlsx(conn, db, file.buffer, table, opts);
   }
   if (file.buffer === undefined) throw new Error('Parquet 导入需要 file.buffer');
   return importParquet(conn, db, file.buffer, table, opts);
@@ -178,4 +231,14 @@ export function previewCsv(text: string): { header: string[]; rows: string[][]; 
   const header = lines[0] ?? [];
   const rows = lines.slice(1);
   return { header, rows, sample: rows.slice(0, 5) };
+}
+
+/**
+ * 解析 XLSX 为 { header, rows, sample } —— 供 UI 预览（不建表）。
+ * 直接复用 parseXlsx 的表格结果。
+ */
+export function previewXlsx(bytes: ArrayBuffer | Uint8Array, opts: XlsxOptions = {}): { header: string[]; rows: string[][]; sample: string[][] } {
+  const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const parsed = parseXlsx(raw, opts);
+  return { header: parsed.header, rows: parsed.rows, sample: parsed.rows.slice(0, 5) };
 }

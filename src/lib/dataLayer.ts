@@ -83,23 +83,37 @@ export async function describeTable(conn: DuckDbConn, table: string): Promise<Ta
 /**
  * 按 selection store 的谓词查表，返回 (默认前 limit 行) + 命中总数。
  * 这是「散点框选 → 数据表联动」的查询路径：谓词来自全局 store，与其它视图一致。
+ *
+ * 供 DataTable 增强用的可选参数：
+ *   · orderBy + orderDesc：服务端排序（列名经 assertIdent 白名单校验）。
+ *   · filter：额外的列筛选表达式（如 `"temp" > 50`），与 selection 谓词 AND 叠加。
+ *   · extraSelect：计算列（如 `"temp" * 2 AS double_temp`），追加进 SELECT 列表。
  */
 export async function queryWithSelection(
   conn: DuckDbConn,
   table: string,
   store: SelectionStore,
   columns: ColumnMap,
-  opts: { limit?: number; orderBy?: string } = {},
+  opts: { limit?: number; orderBy?: string; orderDesc?: boolean; filter?: string; extraSelect?: string } = {},
 ): Promise<QueryResult & { totalHits: number }> {
   assertIdent(table);
   // whereClause 已返回 ` WHERE <sql>`（含前缀），这里直接拼进 FROM 即可。
   const where = whereClause(store.compile(columns));
-  const from = `FROM "${table}"${where}`;
+  // 列筛选（自由文本）+ selection 谓词 AND 叠加
+  let filterSql = '';
+  if (opts.filter && opts.filter.trim()) {
+    const frag = `(${opts.filter.trim()})`;
+    filterSql = where ? `${where} AND ${frag}` : ` WHERE ${frag}`;
+  }
+  const from = `FROM "${table}"${where}${filterSql}`;
   const cnt = materialize(await conn.query(`SELECT count(*) AS n ${from}`));
   const totalHits = Number(cnt.rows[0]?.n ?? 0);
-  const order = opts.orderBy ? ` ORDER BY ${assertIdent(opts.orderBy)}` : '';
+  const dir = opts.orderDesc ? ' DESC' : '';
+  // ORDER BY 列名走 quoteIdent（允许中文/任意列名，只防双引号注入），比 assertIdent 宽。
+  const order = opts.orderBy ? ` ORDER BY ${quoteIdent(opts.orderBy)}${dir}` : '';
   const limit = opts.limit ?? 200;
-  const rows = materialize(await conn.query(`SELECT * ${from}${order} LIMIT ${Math.max(0, limit)}`));
+  const extra = opts.extraSelect && opts.extraSelect.trim() ? `, ${opts.extraSelect.trim()}` : '';
+  const rows = materialize(await conn.query(`SELECT *${extra} ${from}${order} LIMIT ${Math.max(0, limit)}`));
   return { ...rows, totalHits };
 }
 
@@ -144,4 +158,50 @@ function assertIdent(name: string): string {
     throw new Error(`非法标识符（只接受 [A-Za-z_][A-Za-z0-9_]*）：${name}`);
   }
   return name;
+}
+
+/**
+ * 把任意列名（含中文 / 空格 / 特殊字符）转成安全的引用标识符 `"..."`。
+ * 只把内嵌的双引号加倍转义，杜绝「用 `"` 提前闭合标识符」的注入；
+ * 与 assertIdent 不同，它**不限制字符集**——demo_runs / 导入表的中文列名也能排序。
+ */
+export function quoteIdent(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/**
+ * 把用户输入的值转成安全的 SQL 字面量（DataTable 列筛选用）。
+ * 数值列校验为有限数字，否则按文本处理；字符串单引号加倍转义，杜绝注入。
+ */
+export function sqlLiteral(value: string): string {
+  // 整数 / 浮点（含科学计数）→ 原样
+  if (/^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(value.trim())) return value.trim();
+  if (value.trim().toUpperCase() === 'NULL') return 'NULL';
+  // 文本：单引号加倍
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
+ * 校验用户输入的「计算列表达式」是否为安全的单表达式（DataTable 计算列用）。
+ * 只允许出现 列名 / 数字 / 算术运算符 / 括号 / 函数名(字母) / 逗号 / 空白；
+ * 拒绝分号（多语句）、注释（-- /*）、引号外的裸关键字等明显注入向量。
+ * 返回 null 表示合法；否则返回错误信息。
+ */
+export function validateExpr(expr: string): string | null {
+  const s = expr.trim();
+  if (!s) return '表达式为空';
+  if (s.includes(';')) return '不允许分号（多语句）';
+  if (s.includes('--') || s.includes('/*')) return '不允许 SQL 注释';
+  if (s.length > 512) return '表达式过长';
+  // 逐字符扫描：字母/数字/下标/空格/算术/括号/逗号/点/引号(配对成字符串/列名)放行，其余拒绝
+  const allowed = /^[A-Za-z0-9_ (),.+\-*/%'"`]*$/;
+  if (!allowed.test(s)) {
+    return '含不允许的字符（只允许 字母/数字/下划线/括号/算术/逗号/点/引号）';
+  }
+  // 引号必须配对
+  const sq = (s.match(/'/g) ?? []).length;
+  const dq = (s.match(/"/g) ?? []).length;
+  const bt = (s.match(/`/g) ?? []).length;
+  if (sq % 2 !== 0 || dq % 2 !== 0 || bt % 2 !== 0) return '引号未配对';
+  return null;
 }

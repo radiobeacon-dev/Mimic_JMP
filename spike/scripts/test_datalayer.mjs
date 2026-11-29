@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   createAndLoad, describeTable, queryWithSelection, materialize,
+  sqlLiteral, validateExpr,
 } from '../../src/lib/dataLayer.ts';
 import { SelectionStore } from '../../src/lib/selection.ts';
 
@@ -95,6 +96,39 @@ check('非法表名被拒绝（防注入）', threw);
 await createAndLoad(conn, 'probe', [{ name: 'x', type: 'INTEGER' }], [[1],[2],[3]], { dropFirst: true });
 const reset = await describeTable(conn, 'probe');
 check('dropFirst 重建 → 行数 3、列名 x', reset.numRows === 3 && reset.columns[0]?.name === 'x', `got ${reset.numRows}/${reset.columns[0]?.name}`);
+
+// ⑩ sqlLiteral：数值放行 / 文本转义 / NULL（DataTable 列筛选防注入用）
+check('sqlLiteral 数值原样', sqlLiteral('123') === '123', sqlLiteral('123'));
+check('sqlLiteral 负小数原样', sqlLiteral('-1.5e3') === '-1.5e3', sqlLiteral('-1.5e3'));
+check('sqlLiteral NULL 大写', sqlLiteral('null') === 'NULL', sqlLiteral('null'));
+check('sqlLiteral 文本加单引号', sqlLiteral('abc') === "'abc'", sqlLiteral('abc'));
+check('sqlLiteral 单引号加倍（防注入）', sqlLiteral("B'quote") === "'B''quote'", sqlLiteral("B'quote"));
+check('sqlLiteral 注入串被转义', sqlLiteral("x'; DROP TABLE probe; --") === "'x''; DROP TABLE probe; --'", sqlLiteral("x'; DROP TABLE probe; --"));
+
+// ⑪ validateExpr：合法表达式放行 / 注入向量拒绝（DataTable 计算列防注入用）
+check('validateExpr 空串拒绝', validateExpr('') !== null, String(validateExpr('')));
+check('validateExpr 合法算术放行', validateExpr('"temp" * 2 + 1') === null, String(validateExpr('"temp" * 2 + 1')));
+check('validateExpr 函数名放行', validateExpr('abs(temp)') === null, String(validateExpr('abs(temp)')));
+check('validateExpr 分号拒绝', validateExpr('temp; DROP TABLE probe') !== null, String(validateExpr('temp; DROP TABLE probe')));
+check('validateExpr 注释拒绝', validateExpr('temp -- evil') !== null, String(validateExpr('temp -- evil')));
+check('validateExpr 块注释拒绝', validateExpr('temp /* x */') !== null, String(validateExpr('temp /* x */')));
+check('validateExpr 花括号拒绝', validateExpr('temp{1}') !== null, String(validateExpr('temp{1}')));
+check('validateExpr 单引号未配对拒绝', validateExpr("temp || 'x") !== null, String(validateExpr("temp || 'x")));
+
+// ⑫ 排序 / 筛选 / 计算列 查询（DataTable 增强链路，走真实 DuckDB）
+await createAndLoad(conn, 'probe2', [
+  { name: 'temp', type: 'DOUBLE' },
+  { name: 'yield', type: 'DOUBLE' },
+], [[10, 0.5], [30, 0.9], [20, 0.7]], { dropFirst: true });
+const sorted = await queryWithSelection(conn, 'probe2', new SelectionStore(), {}, { limit: 10, orderBy: 'temp', orderDesc: true });
+check('orderDesc 排序（temp 降序首行=30）', Number(sorted.rows[0]?.temp) === 30, `got ${sorted.rows[0]?.temp}`);
+const sortedAsc = await queryWithSelection(conn, 'probe2', new SelectionStore(), {}, { limit: 10, orderBy: 'temp', orderDesc: false });
+check('orderAsc 排序（temp 升序首行=10）', Number(sortedAsc.rows[0]?.temp) === 10, `got ${sortedAsc.rows[0]?.temp}`);
+const filtered = await queryWithSelection(conn, 'probe2', new SelectionStore(), {}, { limit: 10, filter: '"temp" >= 20' });
+check('filter 列筛选（temp>=20 命中 2）', filtered.totalHits === 2, `got ${filtered.totalHits}`);
+const comp = await queryWithSelection(conn, 'probe2', new SelectionStore(), {}, { limit: 10, extraSelect: '"temp" * 2 AS double_temp' });
+check('计算列出现（double_temp 列）', comp.columns.includes('double_temp'), `cols=${comp.columns.join(',')}`);
+check('计算列数值正确（temp=10→20）', comp.rows.some((r) => Number(r.double_temp) === 20), JSON.stringify(comp.rows.map((r) => r.double_temp)));
 
 conn.close();
 console.log(`\n=== dataLayer 结论: ${pass} passed / ${fail} failed ===`);

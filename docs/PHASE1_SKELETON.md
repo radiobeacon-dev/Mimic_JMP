@@ -467,5 +467,72 @@ npm run verify:all          # 全流水线（含 Phase 0 回归）
 
 ---
 
+## 10. Phase 1 功能收尾（2026-11-29：XLSX 导入 + 数据表格增强）
+
+对齐 `DEVELOPMENT_PLAN.md` §5 Phase 1 数据层验收项，补齐原计划列出但尚未实现的
+两项：数据导入的 **XLSX** 格式，以及数据表格的**虚拟滚动 / 排序 / 筛选 / 计算列**
+（列类型推断已由 `read_csv_auto` 提供）。
+
+### 10.1 XLSX 导入（零新依赖）
+
+`src/lib/xlsx.ts`（新建）纯 JS 解 XLSX，**零新依赖**。原因：mvp bundle
+**未打包 excel extension**（实测 `duckdb_extensions()` 显示 installed=false），
+且 Phase 0 红线禁止运行时联网装包 → 无法走 `st_read_xlsx`，只能自实现。
+
+| 子件 | 内容 |
+|---|---|
+| **DEFLATE inflate** | 自写 RFC 1951（stored / fixed / dynamic 三种块 + 按码长分桶 Huffman）+ zlib 头剥离（RFC 1950）。**与 Node zlib 五种压缩级别交叉验证全一致**。 |
+| XML 最小解析 | 不引 DOM；取 `<c r="A1" t="..."><v>..</v></c>`、`<row>`、`<si>`、`<sheet>`。 |
+| ZIP 解包 | 读 central directory，兼容 STORED / DEFLATE 条目。 |
+| 单元格类型 | t=`n`/`s`(共享字符串)/`str`/`inlineStr`/`b`/`e`；公式只取缓存值不重算。 |
+
+`parseXlsx` → `{ sheetName, header, rows }`，`xlsxToCsv` 转 CSV 复用
+`read_csv_auto`（列类型推断一致）。`dataImport.ts` 加 `importXlsx` / `previewXlsx`，
+`DataImportPanel` 的 file accept 加 `.xlsx/.xlsm`。
+
+`spike/scripts/test_xlsx.mjs`（新建）**25/25**：inflate 交叉验证 / 表格解析 /
+含逗号·引号·换行单元格 / STORED 兼容 / detectKind / xlsxToCsv 往返 /
+**DuckDB 建表 + 列类型推断**。
+
+### 10.2 数据表格增强
+
+`src/lib/dataLayer.ts`：`queryWithSelection` 新增 `orderBy/orderDesc`（服务端排序）、
+`filter`（列筛选，与 selection 谓词 AND 叠加）、`extraSelect`（计算列）；
+新增 `sqlLiteral`（列筛选值转义防注入）、`validateExpr`（计算列表达式白名单校验，
+拒分号/注释/花括号/未配对引号）、`quoteIdent`（任意列名安全引用）。
+
+`src/components/DataTable.tsx`（重写）：
+
+| 能力 | 实现 |
+|---|---|
+| **虚拟滚动** | 只渲染可视窗口 ± overscan；2000 行命中不卡；滚动到底自动翻页（`fetchLimit` 递增，受 MAX_ROWS/hits 约束）。 |
+| **排序** | 点列头三态（升/降/无），服务端 ORDER BY。 |
+| **列筛选** | 列名 + 运算符（=/≠/>/≥/</≤/LIKE）+ 值 → 服务端 WHERE。 |
+| **计算列** | 表达式输入；无 `AS` 别名时自动补 `__computed__`（避免 DuckDB 输出 `EXPRESSION(x)*2`）。 |
+
+**关键修复**：`ORDER BY` / 列筛选改走 `quoteIdent` —— 原 `assertIdent` 的
+ASCII 正则把 `demo_runs` 的中文列名「温度/良率/机台」全拒了，导致中文列
+排序 / 筛选**静默失效**（e2e 实测暴露）。`quoteIdent` 允许任意列名，只把内嵌
+双引号加倍转义防注入。`.datatable td` 固定 `height:28px`（须与组件 `ROW_H` 同步）。
+
+测试：
+- `test_datalayer.mjs` 扩到 **35/35**（新增 sqlLiteral / validateExpr / 排序 / 筛选 / 计算列）。
+- `spike/scripts/e2e_datatable_xlsx.mjs`（新建）**12/12**（XLSX 导入 → 排序升/降 →
+  列筛选 → 计算列含别名/自动别名/注入拒绝 → 虚拟滚动 sticky 表头）。
+- `e2e_suite.mjs` 加 `e2e_datatable_xlsx`，套件 **5/5**。
+- `package.json` 加 `test:xlsx` 并接入 `verify:all`；`test_dataimport.mjs` 的
+  `.xlsx throws` 过时断言改为 `.xlsx → xlsx` + `.txt throws`。
+
+### 10.3 验证与遗留
+
+- `npm run verify:all` **exit 0**；`npm run test:e2e:suite` **5/5**。
+- Phase 1 计划内功能已全部实现。
+- **遗留（不阻塞）**：S1 WebView2 变体 / memory64 的 **GUI 内实测**仍待桌面会话跑
+  `tools\verify_load.ps1`（探测逻辑已就绪）；S5 联动性能 WebView2 内未复测（Node 侧 GO）。
+- 下一 Phase：**Phase 2 DOE 与质量工程**（设计向导 / DOE 分析 / 多响应优化 /
+  Control Chart / 过程能力 / MSA）。
+
+---
+
 > 本文件中的许可证与合规判断沿用 `DEVELOPMENT_PLAN.md` §7，**不构成法律意见**；
 > 正式发布前须由开源合规律师审阅发行包。

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 数据导入面板：CSV / Parquet → DuckDB 表（Phase 1「数据层」验收前置）。
+// 数据导入面板：CSV / XLSX / Parquet → DuckDB 表（Phase 1「数据层」验收前置）。
 // 对应 DEVELOPMENT_PLAN.md §5「数据层：CSV / XLSX / Parquet 导入 → DuckDB-Wasm」。
 //
 // 交互：
-//   · 选择 .csv / .tsv / .parquet 文件 → 「导入到表」按钮 → DuckDB 原生读取器
-//     建表（read_csv_auto 列类型推断 / read_parquet），数据不进 WASM（架构原则①）。
+//   · 选择 .csv / .tsv / .xlsx / .parquet 文件 → 「导入到表」按钮 →
+//     DuckDB 原生读取器建表（read_csv_auto 列类型推断 / read_parquet），
+//     数据不进 WASM（架构原则①）。XLSX 由自实现的 ./xlsx.ts 解析后转 CSV
+//     再走 read_csv_auto（mvp bundle 无 excel extension）。
 //   · 目标表名可编辑（默认取文件名）；已存在表默认 DROP 重建。
 //   · 导入成功后用 describeTable 展示列名 / 类型 / 行数。
 //   · 「载入 demo 数据」按钮：把 demo_runs 的 2000 行工业数据注册为表。
 import { useRef, useState } from 'react';
 import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
 import { describeTable, type TableSchema } from '../lib/dataLayer';
-import { importFile, detectKind, previewCsv } from '../lib/dataImport';
+import { importFile, detectKind, previewCsv, previewXlsx } from '../lib/dataImport';
 import { activeTableStore } from '../lib/activeTable';
 
 const DROP_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -36,6 +38,10 @@ export default function DataImportPanel() {
       if (kind === 'csv') {
         const text = await f.text();
         const pv = previewCsv(text);
+        setPreview({ header: pv.header, rows: pv.rows });
+      } else if (kind === 'xlsx') {
+        const buf = await f.arrayBuffer();
+        const pv = previewXlsx(buf);
         setPreview({ header: pv.header, rows: pv.rows });
       } else {
         setPreview(null);
@@ -89,14 +95,14 @@ export default function DataImportPanel() {
   return (
     <section className="card wide">
       <h2>
-        数据导入 <span className="note">CSV / TSV / Parquet → DuckDB · 列类型自动推断</span>
+        数据导入 <span className="note">CSV / TSV / XLSX / Parquet → DuckDB · 列类型自动推断</span>
       </h2>
 
       <div className="demo-controls">
         <input
           ref={fileRef}
           type="file"
-          accept=".csv,.tsv,.parquet"
+          accept=".csv,.tsv,.xlsx,.xlsm,.parquet"
           style={{ display: 'none' }}
           onChange={(e) => onFile(e.target.files?.[0] ?? null)}
         />

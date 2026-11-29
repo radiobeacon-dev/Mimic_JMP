@@ -40,7 +40,8 @@ check('csv 判定', detectKind('data.csv') === 'csv', '.csv -> csv');
 check('tsv 判定', detectKind('data.tsv') === 'csv', '.tsv -> csv');
 check('parquet 判定', detectKind('data.parquet') === 'parquet', '.parquet -> parquet');
 check('pq 判定', detectKind('data.pq') === 'parquet', '.pq -> parquet');
-check('不支持类型抛错', (() => { try { detectKind('data.xlsx'); return false; } catch { return true; } })(), '.xlsx throws');
+check('xlsx 判定', detectKind('data.xlsx') === 'xlsx', '.xlsx -> xlsx');
+check('不支持类型抛错', (() => { try { detectKind('data.txt'); return false; } catch { return true; } })(), '.txt throws');
 
 // --- previewCsv ---
 console.log('\n--- previewCsv ---');

@@ -15,6 +15,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPTS = [
   'e2e_full_workflow.mjs',   // 主流程：导入 → 清洗 → 分析面板 4 类型 → 回归
   'e2e_import_link.mjs',     // 导入 CSV → 活动表联动
+  'e2e_datatable_xlsx.mjs',  // 导入 XLSX → 数据表 排序/筛选/计算列/虚拟滚动
   'e2e_graph_builder.mjs',   // 拖拽出图 → 类型切换 → 框选联动
   'e2e_profiler_modal.mjs',  // Profiler 弹窗：打开 → 滑块 → 关闭
 ];
