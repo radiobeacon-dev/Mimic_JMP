@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Start the mimic-JMP Tauri 2 desktop GUI (dev mode) in an interactive desktop
   session, from a plain PowerShell window.
@@ -36,7 +36,8 @@
 param(
   [switch] $BuildOnly,
   [switch] $Online,
-  # 暴露 DevTools/CDP 端口（S1 WebView2 变体实测用）。默认 9222，仅按需开启。
+  # Expose a DevTools/CDP endpoint on the real WebView2 window (S1 manual test use).
+  # Default port 9222. Only enable when needed -- do not ship in a production install.
   [switch] $CDP,
   [int] $CDPPort = 9222
 )
