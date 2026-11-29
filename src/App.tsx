@@ -31,6 +31,18 @@ const PRINCIPLES = [
   ['两阶段执行', '.init() 瞬时搭结果表骨架，.run() 在 Worker 异步重算，保证 UI 永不卡死。'],
 ];
 
+// ── 顶部菜单 / 标签页 ────────────────────────────────────────────────────
+// 面板按功能分组进菜单，点菜单才显示对应面板（JMP 多窗口形态，单屏不再一长串滚动）。
+type TabId = 'overview' | 'data' | 'analysis' | 'linked' | 'report';
+
+const TABS: { id: TabId; label: string; hint: string }[] = [
+  { id: 'overview', label: '概览', hint: '状态 · 原则 · 路线' },
+  { id: 'data', label: '数据', hint: '导入 · 清洗' },
+  { id: 'analysis', label: '分析', hint: '数据表 · Y/X 分析 · Graph Builder' },
+  { id: 'linked', label: '联动', hint: 'Linked Brushing' },
+  { id: 'report', label: '报告', hint: '.mjmp · 导出' },
+];
+
 function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="row">
@@ -50,6 +62,7 @@ export default function App() {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [caps, setCaps] = useState<RuntimeCapabilities | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabId>('overview');
 
   useEffect(() => {
     let cancelled = false;
@@ -77,105 +90,144 @@ export default function App() {
         </div>
       </header>
 
-      <main className="grid">
-        <section className="card">
-          <h2>运行状态</h2>
-          <Row label="运行模式" value={tauri ? 'Tauri 2 桌面运行时' : '浏览器预览（npm run dev）'} />
-          {appInfo ? (
-            <>
-              <Row label="产品 / 版本" value={`${appInfo.product} v${appInfo.version}`} />
-              <Row label="Rust" value={appInfo.rustc_version} />
-              <Row label="Tauri" value={appInfo.tauri_version} />
-              <Row label="目标平台" value={appInfo.target} />
-              <Row label="预置 WASM R 包" value={`${appInfo.bundled_r_packages} 个（随安装包分发）`} />
-              <Row label="运行时联网装包" value={appInfo.runtime_package_install} />
-            </>
-          ) : (
-            <p className="hint">
-              {tauri ? '正在读取 Rust 侧 app_info…' : '未接入 Tauri IPC；Rust 侧信息在 tauri dev 中可见。'}
-            </p>
-          )}
-          {error && <p className="error">IPC / 探测异常：{error}</p>}
-        </section>
+      <nav className="menubar" role="tablist" aria-label="功能菜单">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
+            className={`menu-tab ${tab === t.id ? 'active' : ''}`}
+            data-tab={t.id}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+            <span className="menu-hint">{t.hint}</span>
+          </button>
+        ))}
+      </nav>
 
-        <section className="card">
-          <h2>运行时能力探针 <span className="note">S1 · Tauri WebView2 变体</span></h2>
-          {caps ? (
-            <>
-              <div className="badges">
-                <BoolBadge ok={caps.wasm} text="WebAssembly" />
-                <BoolBadge ok={caps.memory64} text="memory64" />
-                <BoolBadge ok={caps.sharedArrayBuffer} text="SharedArrayBuffer" />
-                <BoolBadge ok={caps.crossOriginIsolated} text="crossOriginIsolated" />
-                <BoolBadge ok={caps.webgl2} text="WebGL2" />
-              </div>
-              <div className="badges">
-                <BoolBadge ok={caps.bulkMemory} text="bulk-memory" />
-                <BoolBadge ok={caps.simd} text="SIMD" />
-                <BoolBadge ok={caps.multiValue} text="multi-value" />
-              </div>
-              <Row label="最小 WASM 模块编译" value={caps.wasmCompileMs === null ? '不可用' : `${caps.wasmCompileMs} ms`} />
-              <Row label="WebView2 (UA 提示)" value={caps.webView2Hint ? 'Chromium/Edge 内核' : '未检出（浏览器预览时正常）'} />
+      <main className="grid tabpanel" role="tabpanel">
+        {tab === 'overview' && (
+          <>
+            <section className="card">
+              <h2>运行状态</h2>
+              <Row label="运行模式" value={tauri ? 'Tauri 2 桌面运行时' : '浏览器预览（npm run dev）'} />
+              {appInfo ? (
+                <>
+                  <Row label="产品 / 版本" value={`${appInfo.product} v${appInfo.version}`} />
+                  <Row label="Rust" value={appInfo.rustc_version} />
+                  <Row label="Tauri" value={appInfo.tauri_version} />
+                  <Row label="目标平台" value={appInfo.target} />
+                  <Row label="预置 WASM R 包" value={`${appInfo.bundled_r_packages} 个（随安装包分发）`} />
+                  <Row label="运行时联网装包" value={appInfo.runtime_package_install} />
+                </>
+              ) : (
+                <p className="hint">
+                  {tauri ? '正在读取 Rust 侧 app_info…' : '未接入 Tauri IPC；Rust 侧信息在 tauri dev 中可见。'}
+                </p>
+              )}
+              {error && <p className="error">IPC / 探测异常：{error}</p>}
+            </section>
+
+            <section className="card">
+              <h2>运行时能力探针 <span className="note">S1 · Tauri WebView2 变体</span></h2>
+              {caps ? (
+                <>
+                  <div className="badges">
+                    <BoolBadge ok={caps.wasm} text="WebAssembly" />
+                    <BoolBadge ok={caps.memory64} text="memory64" />
+                    <BoolBadge ok={caps.sharedArrayBuffer} text="SharedArrayBuffer" />
+                    <BoolBadge ok={caps.crossOriginIsolated} text="crossOriginIsolated" />
+                    <BoolBadge ok={caps.webgl2} text="WebGL2" />
+                  </div>
+                  <div className="badges">
+                    <BoolBadge ok={caps.bulkMemory} text="bulk-memory" />
+                    <BoolBadge ok={caps.simd} text="SIMD" />
+                    <BoolBadge ok={caps.multiValue} text="multi-value" />
+                  </div>
+                  <Row label="最小 WASM 模块编译" value={caps.wasmCompileMs === null ? '不可用' : `${caps.wasmCompileMs} ms`} />
+                  <Row label="WebView2 (UA 提示)" value={caps.webView2Hint ? 'Chromium/Edge 内核' : '未检出（浏览器预览时正常）'} />
+                  <p className="hint">
+                    这是能力探测，不是 S5 验收。S5 已在 Node / DuckDB-Wasm 侧实测
+                    （100 万行 · 3 视图 · p95 50.8ms &lt; 100ms）；真实 WebView2 窗口内的
+                    实测在 <code>tauri dev</code> 启动后进行，不能直接把 Node 侧性能当作桌面已验证。
+                  </p>
+                </>
+              ) : (
+                <p className="hint">探测中…</p>
+              )}
+            </section>
+
+            <section className="card wide">
+              <h2>环境状态 <span className="note">MSVC 硬阻塞已解除</span></h2>
               <p className="hint">
-                这是能力探测，不是 S5 验收。S5 已在 Node / DuckDB-Wasm 侧实测
-                （100 万行 · 3 视图 · p95 50.8ms &lt; 100ms）；真实 WebView2 窗口内的
-                实测在 <code>tauri dev</code> 启动后进行，不能直接把 Node 侧性能当作桌面已验证。
+                本机已安装 VS 2022 Build Tools（MSVC 14.44.35207 + Windows SDK 10.0.26100.0）
+                与 WebView2 Runtime；<code>rustc → link.exe</code> 链接探针通过，
+                <code>cargo check</code>（432 crate）exit 0，<code>npm run verify:all</code> 全绿。
+                桌面窗口请在交互式会话用 <code>tools\dev.ps1</code> 或 <code>npm run tauri dev</code> 启动；
+                浏览器预览（<code>npm run dev</code>）不含 Rust 侧 IPC，属正常降级。
               </p>
-            </>
-          ) : (
-            <p className="hint">探测中…</p>
-          )}
-        </section>
+            </section>
 
-        <LinkedBrushingDemo store={store} />
-        <VegaLinkedView store={store} />
-        <DataTable store={store} />
-        <DataImportPanel />
-        <DataCleanPanel />
-        <AnalysisPanel store={store} />
-        <GraphBuilder store={store} />
-        <MjmpPanel store={store} />
-        <ReportExport store={store} />
-
-        <section className="card wide">
-          <h2>环境状态 <span className="note">MSVC 硬阻塞已解除</span></h2>
-          <p className="hint">
-            本机已安装 VS 2022 Build Tools（MSVC 14.44.35207 + Windows SDK 10.0.26100.0）
-            与 WebView2 Runtime；<code>rustc → link.exe</code> 链接探针通过，
-            <code>cargo check</code>（432 crate）exit 0，<code>npm run verify:all</code> 全绿。
-            桌面窗口请在交互式会话用 <code>tools\dev.ps1</code> 或 <code>npm run tauri dev</code> 启动；
-            浏览器预览（<code>npm run dev</code>）不含 Rust 侧 IPC，属正常降级。
-          </p>
-        </section>
-
-        <section className="card wide">
-          <h2>架构原则（Phase 0 定案）</h2>
-          <div className="principles">
-            {PRINCIPLES.map(([title, body], i) => (
-              <div className="principle" key={title}>
-                <span className="index">{String(i + 1).padStart(2, '0')}</span>
-                <div><strong>{title}</strong><p>{body}</p></div>
+            <section className="card wide">
+              <h2>架构原则（Phase 0 定案）</h2>
+              <div className="principles">
+                {PRINCIPLES.map(([title, body], i) => (
+                  <div className="principle" key={title}>
+                    <span className="index">{String(i + 1).padStart(2, '0')}</span>
+                    <div><strong>{title}</strong><p>{body}</p></div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
+            </section>
 
-        <section className="card wide">
-          <h2>模块路线图</h2>
-          <table className="modules">
-            <thead><tr><th>模块</th><th>阶段</th><th>说明</th><th>状态</th></tr></thead>
-            <tbody>
-              {MODULES.map((m) => (
-                <tr key={m.name}>
-                  <td>{m.name}</td>
-                  <td>{m.phase}</td>
-                  <td>{m.desc}</td>
-                  <td><span className={m.state.includes('验证') ? 'badge ok' : 'badge'}>{m.state}</span></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
+            <section className="card wide">
+              <h2>模块路线图</h2>
+              <table className="modules">
+                <thead><tr><th>模块</th><th>阶段</th><th>说明</th><th>状态</th></tr></thead>
+                <tbody>
+                  {MODULES.map((m) => (
+                    <tr key={m.name}>
+                      <td>{m.name}</td>
+                      <td>{m.phase}</td>
+                      <td>{m.desc}</td>
+                      <td><span className={m.state.includes('验证') ? 'badge ok' : 'badge'}>{m.state}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          </>
+        )}
+
+        {tab === 'data' && (
+          <>
+            <DataImportPanel />
+            <DataCleanPanel />
+          </>
+        )}
+
+        {tab === 'analysis' && (
+          <>
+            <DataTable store={store} />
+            <AnalysisPanel store={store} />
+            <GraphBuilder store={store} />
+          </>
+        )}
+
+        {tab === 'linked' && (
+          <>
+            <LinkedBrushingDemo store={store} />
+            <VegaLinkedView store={store} />
+          </>
+        )}
+
+        {tab === 'report' && (
+          <>
+            <MjmpPanel store={store} />
+            <ReportExport store={store} />
+          </>
+        )}
       </main>
 
       <footer className="footer">

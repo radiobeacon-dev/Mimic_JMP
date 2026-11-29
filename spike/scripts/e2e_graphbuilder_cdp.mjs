@@ -28,7 +28,9 @@ async function snap(name) {
   catch { console.log(`  (截图失败 ${name})`); }
 }
 
-// 定位 GraphBuilder 卡片
+// 定位 GraphBuilder 卡片（面板在 analysis 标签页，先切）
+await page.locator('.menu-tab[data-tab="analysis"]').click();
+await page.waitForTimeout(800);
 const gb = page.locator('section', { has: page.locator('h2', { hasText: 'Graph Builder' }) });
 check('GraphBuilder 可见', await gb.isVisible());
 

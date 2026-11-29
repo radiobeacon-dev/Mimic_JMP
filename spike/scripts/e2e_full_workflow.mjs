@@ -75,8 +75,16 @@ check('页面标题含 mimic-JMP', (await page.title()).includes('mimic-JMP'));
 check('无严重 JS 报错（前 3 秒）', errors.length === 0, errors.length > 0 ? errors.slice(0, 2).join(';') : '');
 check('运行状态区含 Phase 1', await page.locator('text=Phase 1').first().isVisible());
 
+// 顶部菜单 / 标签页：面板按功能分组进菜单，切到对应标签页才挂载该组面板
+const switchTab = async (tabId) => {
+  await page.locator(`.menu-tab[data-tab="${tabId}"]`).click();
+  await page.waitForTimeout(600);
+};
+check('顶部菜单 5 个标签页', (await page.locator('.menu-tab').count()) === 5, `${await page.locator('.menu-tab').count()} 个`);
+
 // ── 2. DataImportPanel ──────────────────────────────────────────────────
 console.log('\n--- 2. DataImportPanel ---');
+await switchTab('data');
 const diPanel = page.locator('section', { has: page.locator('h2', { hasText: '数据导入' }) });
 check('DataImportPanel 可见', await diPanel.isVisible());
 check('选择文件按钮', await diPanel.locator('button', { hasText: '选择文件' }).isVisible());
@@ -123,6 +131,7 @@ check('重复值块', dupTitle);
 
 // ── 4. AnalysisPanel ──────────────────────────────────────────────────
 console.log('\n--- 4. AnalysisPanel（可配置分析）---');
+await switchTab('analysis');
 const anPanel = page.locator('section', { has: page.locator('h2', { hasText: 'JMP 可配置' }) });
 check('AnalysisPanel 可见', await anPanel.isVisible());
 
@@ -153,6 +162,7 @@ check('箱线图渲染', (await anPanel.locator('svg').count()) > 0);
 // ── 5. GraphBuilder / Mjmp 仍正常 ─────────────────────────────────────
 console.log('\n--- 5. 已有面板回归 ---');
 check('GraphBuilder 卡片', await page.locator('text=Graph Builder').first().isVisible());
+await switchTab('report');
 check('MjmpPanel 卡片', await page.locator('text=mjmp').first().isVisible({ timeout: 5000 }));
 
 // ── 汇总 ───────────────────────────────────────────────────────────────

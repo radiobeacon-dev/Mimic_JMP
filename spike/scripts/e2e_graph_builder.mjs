@@ -97,6 +97,13 @@ async function runE2E() {
     await page.goto(URL, { waitUntil: 'networkidle', timeout: 30000 });
     check('页面加载', (await page.title()).length > 0, `title=${await page.title()}`);
 
+    // 面板按功能分组进顶部菜单标签页：GraphBuilder 在 analysis 标签页
+    const switchTab = async (tabId) => {
+      await page.locator(`.menu-tab[data-tab="${tabId}"]`).click();
+      await page.waitForTimeout(600);
+    };
+    await switchTab('analysis');
+
     // 定位 Graph Builder 卡片
     const gb = page.locator('section', { hasText: 'Graph Builder' }).first();
     check('Graph Builder 卡片存在', await gb.count() > 0);
@@ -168,17 +175,17 @@ async function runE2E() {
     check('DataTable 加载成功（总数 2,000）', dt.s.includes('2,000') || dt.s.includes('2000'), `dtHits="${dt.s}"`);
     check('框选后 DataTable 命中 < 2000', Number.isFinite(dt.n) && dt.n > 0 && dt.n < 2000, `dtHit=${dt.n}`);
 
-    // store 谓词更新：StatsPanel「当前命中」随框选重算（stats_runs 表，< 2000）。
-    const statsCard = page.locator('section', { hasText: '基础统计' }).first();
+    // store 谓词更新：AnalysisPanel「当前命中」随框选重算（同 data / analysis 标签页共享 selection store）。
+    const anCard = page.locator('section', { hasText: 'JMP 可配置' }).first();
     let statsHits = '?';
     let statsN = NaN;
     for (let i = 0; i < 12; i++) {
-      statsHits = await statsCard.locator('.demo-hits').first().innerText().catch(() => '?');
+      statsHits = await anCard.locator('.demo-hits').first().innerText().catch(() => '?');
       statsN = parseInt(String(statsHits).replace(/[^\d]/g, ''), 10);
       if (Number.isFinite(statsN) && statsN > 0 && statsN < 2000) break;
       await page.waitForTimeout(500);
     }
-    check('框选后 StatsPanel 命中 < 2000', Number.isFinite(statsN) && statsN > 0 && statsN < 2000, `statsHits="${statsHits}"`);
+    check('框选后 AnalysisPanel 命中 < 2000', Number.isFinite(statsN) && statsN > 0 && statsN < 2000, `statsHits="${statsHits}"`);
 
     // ⑤ 槽位点击清除 → 提示出现
     await gb.locator('.gb-slot').nth(0).click();

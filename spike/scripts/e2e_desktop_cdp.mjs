@@ -43,8 +43,15 @@ check('标题含 mimic-JMP', (await page.title()).includes('mimic-JMP'), await p
 check('运行状态区含 Phase 1', await page.locator('text=Phase 1').first().isVisible());
 await snap('01_load');
 
+// 顶部菜单：面板按功能分组进标签页，切到对应标签页才挂载
+const switchTab = async (tabId) => {
+  await page.locator(`.menu-tab[data-tab="${tabId}"]`).click();
+  await page.waitForTimeout(600);
+};
+
 // ── 2. DataImportPanel ───────────────────────────────────────────────
 console.log('\n--- 2. DataImportPanel ---');
+await switchTab('data');
 const di = page.locator('section', { has: page.locator('h2', { hasText: '数据导入' }) });
 check('DataImportPanel 可见', await di.isVisible());
 const demoBtn = di.locator('button', { hasText: '载入 demo 数据' });
@@ -69,6 +76,7 @@ await snap('03_dataclean');
 
 // ── 4. AnalysisPanel ──────────────────────────────────────────────────
 console.log('\n--- 4. AnalysisPanel（可配置分析）---');
+await switchTab('analysis');
 const an = page.locator('section', { has: page.locator('h2', { hasText: 'JMP 可配置' }) });
 check('AnalysisPanel 可见', await an.isVisible());
 await page.waitForTimeout(2500);
@@ -83,12 +91,16 @@ check('Fit Y by X 含 R²/p/CI', fitText.includes('R²') && fitText.includes('p 
 check('回归图渲染', (await an.locator('svg').count()) > 0);
 await snap('04_analysis');
 
-// ── 5. GraphBuilder / Mjmp / 报告回归 ─────────────────────────────────
+// ── 5. 其余面板回归 ──────────────────────────────────────────────────
 console.log('\n--- 5. 其余面板回归 ---');
+// GraphBuilder / AnalysisPanel 在 analysis 标签页（当前页）
 check('GraphBuilder 卡片', await page.locator('text=Graph Builder').first().isVisible());
 check('AnalysisPanel 卡片', await page.locator('text=Distribution').first().isVisible());
+// Mjmp / 报告在 report 标签页
+await switchTab('report');
 check('MjmpPanel 卡片', await page.locator('text=mjmp').first().isVisible({ timeout: 4000 }).catch(() => false));
 check('导出报告卡片', await page.locator('text=导出报告').first().isVisible().catch(() => false));
+await switchTab('overview');
 await snap('05_overview');
 
 // ── 汇总 ─────────────────────────────────────────────────────────────
