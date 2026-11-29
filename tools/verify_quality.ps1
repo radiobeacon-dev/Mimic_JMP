@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+﻿# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # 质量工程面板 桌面实测 —— 一键启动 + 全自动验证 + 截图
 # 在你自己的桌面 PowerShell 里跑（需要交互式会话启动 GUI）。
@@ -54,7 +54,8 @@ $e2eExit = $LASTEXITCODE
 Write-Host "[verify_quality] e2e 退出码 = $e2eExit"
 
 # --- 4. 停止 dev ---
-Write-Host "`n[verify_quality] 完成后按 Ctrl+C 停止 dev（PID $($dev.Id)），或继续保留窗口观察。"
+Write-Host ""
+Write-Host "[verify_quality] 完成后按 Ctrl+C 停止 dev（PID $($dev.Id)），或继续保留窗口观察。"
 if ($e2eExit -eq 0) {
   Write-Host "[verify_quality] ✓ 全部通过"
 } else {
