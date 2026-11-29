@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // 属性控制图 e2e —— 真实浏览器（Playwright）驱动质量面板「属性图」子标签：
-//   p 图（变样本量 → 阶梯限 + 加权 p̄）· c 图（缺陷数）· 超限点违规高亮。
+//   p 图（变样本量 → 阶梯限 + 加权 p̄）· c 图（缺陷数）· 超限点违规高亮 ·
+//   Phase I/II 定限冻结（基期冻结 → CL=基期 p̄ → 恶化被抓 → 解除还原）。
 // 数据：CSV 经 DataImportPanel 导入（每行 = 一个子组：batch/n/count）。
 // 运行：node spike/scripts/e2e_attribute.mjs --auto-server
 import { chromium } from 'playwright-core';
@@ -158,6 +159,88 @@ try {
   // 切回 p 图小 n 数据验证警告逻辑已在内核单测覆盖，这里验证警告节点结构存在即可。
   const warnCount = await qp().locator('.hint').filter({ hasText: '⚠' }).count();
   check('警告区结构可用（内核单测覆盖触发逻辑）', warnCount >= 0);
+
+  // ══ 5. p 图 Phase I/II 定限冻结 ══
+  console.log('\n--- 5. p 图定限冻结（Phase II）---');
+  // 数据：基期 20 子组（n=100，p̄≈0.02）+ 后段 10 子组（p 恶化至 ≈0.08）
+  // 冻结基期限后，后段点超 UCL≈p̄+3√(p̄(1−p̄)/100)≈0.065 → WE1 必命中
+  {
+    const rng2 = (seed) => { let s = seed; return () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; }; };
+    const r2 = rng2(555);
+    let csv = 'batch,n,defects\n';
+    let sumBase = 0, sumAll = 0;
+    for (let i = 0; i < 20; i++) {
+      const d = Math.max(0, Math.round(2 + (r2() - 0.5) * 4)); // 0..4，围绕 2
+      csv += `${i + 1},100,${d}\n`;
+      sumBase += d; sumAll += d;
+    }
+    for (let i = 0; i < 10; i++) {
+      const d = Math.round(8 + (r2() - 0.5) * 2); // 7..9 → p̂=0.07..0.09
+      csv += `${21 + i},100,${d}\n`;
+      sumAll += d;
+    }
+    writeFileSync(join(ROOT, '.workbuddy', 'tmp', 'attr_p2.csv'), csv);
+    var basePct = (sumBase / 2000) * 100;    // 基期 p̄（%）
+    var totalPct = (sumAll / 3000) * 100;    // 全量 p̄（%）
+  }
+  await importCsv(join(ROOT, '.workbuddy', 'tmp', 'attr_p2.csv'), 'attr_p2');
+  await switchTab('quality');
+  await switchQeSub('attr');
+  await page.waitForTimeout(1500);
+  // 切表后 QualityPanel 已卸载重建：图类型=p、nCol=''（每行=1）、countCol=batch——
+  // 显式设 计数列=defects、样本量列=n
+  await qp().locator('select').nth(1).selectOption('defects');
+  await page.waitForTimeout(600);
+  await qp().locator('select').nth(2).selectOption('n');
+  await page.waitForTimeout(1500);
+  const baseLabels = (await qp().locator('.demo-label').allTextContents()).join('|');
+  check('冻结前全量 30 子组', /子组=30/.test(baseLabels), baseLabels.slice(0, 120));
+  const clBefore = Number((baseLabels.match(/CL=(\d+\.\d+)%/) || [])[1]);
+  check('冻结前 CL = 全量 p̄',
+    Number.isFinite(clBefore) && Math.abs(clBefore - totalPct) < 0.011,
+    `显示=${clBefore}% 全量=${totalPct.toFixed(2)}%`);
+
+  await qp().locator('input[placeholder="基期子组数"]').fill('20');
+  await qp().locator('button', { hasText: '冻结控制限（Phase II）' }).click();
+  await page.waitForTimeout(1200);
+  check('「冻结限 · Phase II」徽章出现',
+    (await qp().locator('text=冻结限 · Phase II').count()) >= 1);
+  const fzLabels = (await qp().locator('.demo-label').allTextContents()).join('|');
+  check('Phase II 仅监控后段（子组=10）', /子组=10/.test(fzLabels), fzLabels.slice(0, 140));
+  const clFrozen = Number((fzLabels.match(/CL=(\d+\.\d+)%/) || [])[1]);
+  check('CL = 基期 p̄（非全量重算）',
+    Number.isFinite(clFrozen) && Math.abs(clFrozen - basePct) < 0.011,
+    `显示=${clFrozen}% 基期=${basePct.toFixed(2)}% 全量=${totalPct.toFixed(2)}%`);
+  check('CL 明确区别于全量 p̄',
+    Math.abs(clFrozen - totalPct) > 0.3, `CL=${clFrozen}% vs 全量=${totalPct.toFixed(2)}%`);
+  const fzVerdict = await qp().locator('.badge.warn, .badge.ok').filter({ hasText: /受控/ }).first().textContent().catch(() => '');
+  check('恶化段被冻结限捕获（不受控）', /不受控/.test(fzVerdict || ''), 'badge=' + fzVerdict);
+  const fzViol = await qp().locator('table.stats-table').first().textContent().catch(() => '');
+  check('违规表含 WE1（超限点）', fzViol.includes('WE1'), fzViol.slice(0, 100));
+  check('Phase II 模式提示出现',
+    (await qp().locator('p.hint').filter({ hasText: 'Phase II 模式' }).count()) >= 1);
+  // 内核 warnings 透传「使用基期冻结控制限」
+  check('警告透传「基期冻结控制限」',
+    (await qp().locator('p.hint').filter({ hasText: '基期冻结控制限' }).count()) >= 1);
+
+  // 解除冻结 → 回到全量重算
+  await qp().locator('button', { hasText: '解除冻结' }).click();
+  await page.waitForTimeout(1200);
+  check('解除后徽章消失',
+    (await qp().locator('text=冻结限 · Phase II').count()) === 0);
+  const unLabels = (await qp().locator('.demo-label').allTextContents()).join('|');
+  const clUnfrozen = Number((unLabels.match(/CL=(\d+\.\d+)%/) || [])[1]);
+  check('解除后恢复 30 子组且 CL=全量 p̄',
+    /子组=30/.test(unLabels) && Math.abs(clUnfrozen - totalPct) < 0.011,
+    `CL=${clUnfrozen}% 全量=${totalPct.toFixed(2)}%`);
+
+  // 错误路径：基期=29 → Phase II 子组不足
+  await qp().locator('input[placeholder="基期子组数"]').fill('29');
+  await qp().locator('button', { hasText: '冻结控制限（Phase II）' }).click();
+  await page.waitForTimeout(600);
+  const fzErr = await qp().locator('p.error').filter({ hasText: 'Phase II 子组不足' }).first().textContent().catch(() => '');
+  check('基期=29 报「Phase II 子组不足 2 个」',
+    /Phase II 子组不足/.test(fzErr || ''), 'msg=' + fzErr);
 } catch (e) {
   console.error('\n测试异常：', e.message);
   fail++;

@@ -40,7 +40,7 @@ spike/scripts/
 ├── test_spc.mjs          (220 行)  # 内核单测 99 项
 ├── test_attribute.mjs    (215 行)  # 属性图内核单测 48 项
 ├── e2e_quality_msa.mjs   (199 行)  # 浏览器端到端 19 项
-├── e2e_attribute.mjs     (169 行)  # 属性图浏览器端到端 10 项
+├── e2e_attribute.mjs     (169 行)  # 属性图浏览器端到端 23 项（含冻结流程）
 ├── test_phase.mjs        (203 行)  # Phase I/II 内核单测 36 项
 └── e2e_phase.mjs         (203 行)  # 冻结工作流浏览器端到端 21 项
 ```
@@ -202,11 +202,15 @@ UI 层同样遵守：图类型 / 子组大小 / 列变化即自动解除冻结�
 | 子标签 | 交互 | 输出 |
 |---|---|---|
 | **SPC 控制图** | 选列 + 图类型(I-MR/X̄-R/X̄-S) + 子组n + 规则集 + USL/LSL + **定限基期冻结** | SVG 控制图（违规点红色高亮）+ 违规详情表 + 能力指标表；Phase II 模式加「冻结限 · Phase II」徽章 |
-| **属性图** | 图类型(p/np/c/u) + 计数列 + 样本量列(c 图无) + 分组聚合 + 规则集 | SVG 阶梯限控制图 + CL/UCL/LCL 摘要（p 图百分数、变 n 显示区间）+ 违规表 + 近似警告 |
+| **属性图** | 图类型(p/np/c/u) + 计数列 + 样本量列(c 图无) + 分组聚合 + 规则集 + **定限基期冻结** | SVG 阶梯限控制图 + CL/UCL/LCL 摘要（p 图百分数、变 n 显示区间）+ 违规表 + 近似警告；Phase II 加「冻结限 · Phase II」徽章 |
 | **Type-1 量具** | 测量列 + 参考值 + USL + LSL + 分辨率 | Cg/Cgk/偏差/t/95%CI 表 + 三色判定 badge |
 | **Gage R&R** | 零件列 + 操作者列 + 测量值列 + 方法(ANOVA/均值极差) + USL/LSL | EV/AV/GRR/PV/TV 表 + %Contribution/%StudyVar/%Tolerance + ndc + AIAG 判定 |
 
 属性图子面板（`AttributeSubPanel.tsx`）要点：
+- **Phase I/II 定限冻结（2026-11-30）**：与 SPC 子面板同款「定限基期 → 冻结 → 解除」控件
+  （基期单位=子组数）。冻结口径由 `freezeAttribute`/`applyFrozenAttribute` 决定：
+  p/u 冻比率（Phase II 每点用冻结 p̄/ū + 实际 nᵢ 重算阶梯限）、np 冻 p̄ 且变 n 抛错、c 冻 c̄。
+  自动解冻条件比 SPC 多一项**表切换**（table/countCol/nCol/groupCol/chartKind 任一变化）。
 - **两种取数模式**：默认「每行 = 一个子组」（直接读计数列 [+ n 列]）；开「分组聚合」则
   `GROUP BY 分组列`，计数与样本量分别 SUM（每行是检验单元时聚合出子组）。
 - **阶梯形控制限**：变 n 时 UCL/LCL 逐点不同，SVG 以 Minitab 风格阶梯折线绘制
@@ -280,7 +284,7 @@ UI 工程要点：
 | ⑤ np / c / u | np 恒 `CL=p̄·100`；np 变 n 抛错（脏点在构造后注入，绕过构造函数的第一道防线验证 `apply` 的二道）；c 图 99 缺陷触发 WE1；u 图变区域逐点限 |
 | ⑥ 退化与切分 | 全同数据冻结抛错、c̄=0 应用抛错、`splitBySubgroups`/`splitByCount` 边界、`frozenLimitsLabel` 人读格式 |
 
-### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **10 项** + `e2e_phase.mjs` **21 项**全绿）
+### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **23 项** + `e2e_phase.mjs` **21 项**全绿）
 
 Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）：
 
@@ -296,7 +300,7 @@ Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）�
 5. 方法切换 → 均值极差法仍有完整 GRR 结果
 ```
 
-`e2e_attribute.mjs`（10 项）：
+`e2e_attribute.mjs`（23 项）：
 ```
 1. 四子标签全部可见
 2. p 图变 n：导入 20 子组（n=80..400，末组 40/200 超限）
@@ -304,6 +308,10 @@ Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）�
    → 变 n 阶梯限提示、超限点触发 WE1
 3. c 图切换：CL=6.000（计数语义）且无「样本量列」选择器
 4. 警告区结构（触发逻辑由内核单测覆盖）
+5. p 图定限冻结（15 项）：数据 = 基期 20 子组（n=100，p̄≈0.017）+ 后段 10 子组
+   （p 恶化至 ≈0.08）→ 冻结前 CL=3.77%=全量 p̄ → 冻结基期 20：徽章、子组=10、
+   CL=1.65%=基期 p̄（区别于全量）、不受控（5 违规）含 WE1、warnings 透传
+   「基期冻结控制限」→ 解除后 CL 变回 3.77% → 基期=29 报「Phase II 子组不足 2 个」
 ```
 
 `e2e_phase.mjs`（21 项）：
@@ -330,7 +338,7 @@ Type-1 / GRR / 属性图全链路与截图。
 | `npm run test:e2e:suite` | **8/8** |
 | `npm run verify:all` | **exit 0**（typecheck + build + Phase 0 + 全部单测 + S5 + 合规） |
 
-e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(10) / **`phase`(21 新增)**。
+e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(23) / `phase`(21)。
 
 ---
 
@@ -352,8 +360,8 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
 - Gage R&R 仅支持**平衡**数据（每零件×操作者相同重复次数），不平衡数据抛错。
 - Type-1 / Gage R&R 的 %Tolerance 需手动填 USL/LSL（未从列元数据自动带出）。
 - 属性图未做 laney u′/p′ 图（过散数据）、P 图精确限（Binomial limit）。
-  ~~Phase I 定限冻结~~ ✅ 已完成（计量 + 属性内核均支持；UI 目前接入 SPC 计量图，
-  属性图子面板的冻结按钮待后续切片补）。
+  ~~Phase I 定限冻结~~ ✅ 已完成：计量与属性图内核 + UI 均已接入（SPC 与属性图
+  子面板都有「定限基期 → 冻结 → 解除」工作流）。
 
 **Phase 2 质量工程后续待做**
 - ~~扩展控制图：p/np/c/u 属性图~~ ✅ 已完成；剩余：I-MR-S、变限计量图、moving range 子组。

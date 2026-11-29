@@ -14,6 +14,9 @@ import {
   attributeChart, attributeChartLabel, attributeCountLabel,
   type AttributeChartKind, type AttributeChartResult,
 } from '../lib/qe/attribute';
+import {
+  freezeAttribute, applyFrozenAttribute, frozenLimitsLabel, type FrozenLimits,
+} from '../lib/qe/phase';
 import { evaluateRulesVariableLimits, type RuleEvaluation, type RuleSet } from '../lib/qe/rules';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
@@ -38,6 +41,10 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
   const [ruleSet, setRuleSet] = useState<RuleSet>('all');
   const [rows, setRows] = useState<AttrRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Phase I/II 定限冻结：frozen=null 为普通模式（限随数据重算）
+  const [frozen, setFrozen] = useState<FrozenLimits | null>(null);
+  const [basisInput, setBasisInput] = useState<string>('20');
+  const [freezeMsg, setFreezeMsg] = useState<string | null>(null);
 
   const numCols = cols.filter((c) => NUMERIC.test(c.type));
   const kindMeta = KINDS.find((k) => k.id === chartKind)!;
@@ -86,6 +93,19 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
   const result = useMemo(() => {
     if (rows.length < 2) return null;
     try {
+      if (frozen) {
+        // Phase II：仅后段画点，限用基期冻结值（p/u 逐点用冻结比率 + 实际 nᵢ 重算阶梯限）
+        const cut = frozen.basisSubgroups;
+        if (rows.length - cut < 2) return null;
+        const p2 = rows.slice(cut);
+        const p2Chart = attributeChart(
+          chartKind,
+          p2.map((r) => Math.round(r.cnt)),
+          chartKind === 'c' ? undefined : p2.map((r) => Math.round(r.n)),
+        );
+        const chart = applyFrozenAttribute(p2Chart, frozen);
+        return { chart, rules: evaluateRulesVariableLimits(chart.points, ruleSet) };
+      }
       const counts = rows.map((r) => Math.round(r.cnt));
       const sizes = rows.map((r) => Math.round(r.n));
       const chart = attributeChart(
@@ -96,7 +116,32 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
       const rules = evaluateRulesVariableLimits(chart.points, ruleSet);
       return { chart, rules };
     } catch { return null; }
-  }, [rows, chartKind, ruleSet]);
+  }, [rows, chartKind, ruleSet, frozen]);
+
+  // 冻结限是「合同」：图类型 / 取数列 / 表变了即抽样方案变了，自动解除冻结
+  useEffect(() => {
+    setFrozen(null);
+    setFreezeMsg(null);
+  }, [chartKind, countCol, nCol, groupCol, table]);
+
+  // 最多可冻结的基期子组数（至少给 Phase II 留 2 个子组）
+  const maxBasisSubgroups = Math.floor(rows.length / 2);
+
+  const handleFreeze = () => {
+    setFreezeMsg(null);
+    try {
+      const basis = Number(basisInput);
+      if (!Number.isFinite(basis) || basis < 2) { setFreezeMsg('基期至少 2 个子组'); return; }
+      if (rows.length - basis < 2) { setFreezeMsg('Phase II 子组不足 2 个'); return; }
+      const base = rows.slice(0, basis);
+      const baseChart = attributeChart(
+        chartKind,
+        base.map((r) => Math.round(r.cnt)),
+        chartKind === 'c' ? undefined : base.map((r) => Math.round(r.n)),
+      );
+      setFrozen(freezeAttribute(baseChart));
+    } catch (e) { setFreezeMsg(String(e instanceof Error ? e.message : e)); }
+  };
 
   return (
     <>
@@ -137,10 +182,38 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
           : '每行 = 一个恒定检验区域的缺陷计数；区域大小会变请改用 u 图。'}
       </p>
 
+      {/* Phase I/II 定限冻结 */}
+      <div className="demo-controls">
+        <label className="demo-label">定限基期</label>
+        <input
+          className="tbl-name" value={basisInput}
+          onChange={(e) => setBasisInput(e.target.value)}
+          placeholder="基期子组数"
+          style={{ width: 100 }} disabled={frozen !== null}
+        />
+        {!frozen ? (
+          <button className="seg" onClick={handleFreeze} disabled={maxBasisSubgroups < 2}>
+            冻结控制限（Phase II）
+          </button>
+        ) : (
+          <>
+            <span className="badge ok">{frozenLimitsLabel(frozen)}</span>
+            <button className="seg" onClick={() => { setFrozen(null); setFreezeMsg(null); }}>解除冻结</button>
+          </>
+        )}
+      </div>
+      {freezeMsg && <p className="error" style={{ margin: '2px 0' }}>{freezeMsg}</p>}
+      <p className="hint" style={{ marginTop: 4, fontSize: 11 }}>
+        {frozen
+          ? `Phase II 模式：仅监控第 ${frozen.basisSubgroups + 1} 个子组起的数据，控制限固定为基期值（不随新数据重算）。`
+          : `Phase I：以前 ${Math.max(0, maxBasisSubgroups)} 个子组内取基期建立并冻结控制限。` +
+            'p/u 图冻结的是比率（Phase II 逐点用冻结比率 + 实际 nᵢ 重算阶梯限）；np 要求后续 n 与基期一致。图类型或取数列改变会自动解除冻结。'}
+      </p>
+
       {error && <p className="error">属性图查询错误：{error}</p>}
 
       {result ? (
-        <AttributeChartView chart={result.chart} rules={result.rules} />
+        <AttributeChartView chart={result.chart} rules={result.rules} frozen={frozen !== null} />
       ) : (
         !error && <p className="hint">数据不足：至少 2 个子组（选择计数列{kindMeta.needN ? '与样本量列' : ''}）。</p>
       )}
@@ -150,7 +223,7 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
 
 // ── 属性图 SVG：CL 水平线 + 阶梯形逐点控制限 + 违规高亮 ────────────────
 
-function AttributeChartView({ chart, rules }: { chart: AttributeChartResult; rules: RuleEvaluation }) {
+function AttributeChartView({ chart, rules, frozen = false }: { chart: AttributeChartResult; rules: RuleEvaluation; frozen?: boolean }) {
   const flagged = new Set(rules.flaggedIndices);
   const k = chart.points.length;
   const W = 680, H = 200, PAD_L = 60, PAD_R = 20, PAD_T = 20, PAD_B = 30;
@@ -195,6 +268,7 @@ function AttributeChartView({ chart, rules }: { chart: AttributeChartResult; rul
     <div>
       <div className="demo-controls" style={{ marginTop: 12 }}>
         <span className={verdictCls}>{verdictLabel}</span>
+        {frozen && <span className="badge" style={{ background: '#2b3b55', color: '#9fc3ee' }}>冻结限 · Phase II</span>}
         <span className="demo-label">CL={fmt(chart.centerLine)}</span>
         <span className="demo-label">UCL={uclRange}</span>
         <span className="demo-label">LCL={lclRange}</span>
