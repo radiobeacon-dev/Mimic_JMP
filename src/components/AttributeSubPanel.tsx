@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// 属性控制图子面板（QualityPanel 第 4 子标签）—— p / np / c / u 图。
+// 数据形态：每行 = 一个子组（计数列 [+ 样本大小列]），或按分组列聚合
+// （GROUP BY：计数 SUM、样本大小 SUM——每行为检验单元时聚合出子组）。
+//
+// 与 SPC 子面板（计量值）的分工：计量图读单列连续值；属性图读「计数 + n」
+// 两列（c 图只要计数）。判异走 evaluateRulesVariableLimits——变 n 时限逐点
+// 标准化（属性图的核心正确性，见 lib/qe/attribute.ts 头注）。
+import { useEffect, useMemo, useState } from 'react';
+import { getBrowserDuckDb } from '../lib/duckdbBrowser';
+import { materialize, quoteIdent, type ColumnInfo } from '../lib/dataLayer';
+import {
+  attributeChart, attributeChartLabel, attributeCountLabel,
+  type AttributeChartKind, type AttributeChartResult,
+} from '../lib/qe/attribute';
+import { evaluateRulesVariableLimits, type RuleEvaluation, type RuleSet } from '../lib/qe/rules';
+
+const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
+
+const KINDS: { id: AttributeChartKind; label: string; needN: boolean; desc: string }[] = [
+  { id: 'p', label: 'p 图', needN: true, desc: '不合格品率 · 支持变样本量' },
+  { id: 'np', label: 'np 图', needN: true, desc: '不合格品数 · 要求 n 恒定' },
+  { id: 'c', label: 'c 图', needN: false, desc: '缺陷数 · 检验区域恒定' },
+  { id: 'u', label: 'u 图', needN: true, desc: '单位缺陷数 · 支持变区域' },
+];
+
+interface AttrRow {
+  cnt: number;
+  n: number;
+}
+
+export default function AttributeSubPanel({ table, cols }: { table: string; cols: ColumnInfo[] }) {
+  const [chartKind, setChartKind] = useState<AttributeChartKind>('p');
+  const [countCol, setCountCol] = useState<string>('');
+  const [nCol, setNCol] = useState<string>('');
+  const [groupCol, setGroupCol] = useState<string>('');
+  const [ruleSet, setRuleSet] = useState<RuleSet>('all');
+  const [rows, setRows] = useState<AttrRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const numCols = cols.filter((c) => NUMERIC.test(c.type));
+  const kindMeta = KINDS.find((k) => k.id === chartKind)!;
+
+  // 默认列：首个数值列作计数
+  useEffect(() => {
+    if (!countCol && numCols.length > 0) setCountCol(numCols[0].name);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cols]);
+
+  // 拉数据：聚合模式 vs 每行一子组
+  useEffect(() => {
+    if (!countCol) return;
+    // c 图不使用样本量列（state 可能残留自 p 图的选择，必须忽略，否则跨表查询报错）
+    const useN = chartKind !== 'c' && nCol !== '';
+    let cancelled = false;
+    (async () => {
+      try {
+        const ddb = await getBrowserDuckDb();
+        const qi = quoteIdent;
+        const cnt = `SUM(CAST(${qi(countCol)} AS DOUBLE))`;
+        const nExpr = useN
+          ? `SUM(CAST(${qi(nCol)} AS DOUBLE))`
+          : 'COUNT(*)'; // 未选 n 列：每行视为 1 个检验单元/区域
+        const notNull = `${qi(countCol)} IS NOT NULL`;
+        const sql = groupCol
+          ? `SELECT ${cnt} AS cnt, ${nExpr} AS n FROM ${qi(table)}
+             WHERE ${notNull} GROUP BY ${qi(groupCol)} ORDER BY 1`
+          : `SELECT CAST(${qi(countCol)} AS DOUBLE) AS cnt,
+                    ${useN ? `CAST(${qi(nCol)} AS DOUBLE)` : '1'} AS n
+             FROM ${qi(table)} WHERE ${notNull}`;
+        const res = materialize(await ddb.conn.query(sql));
+        if (cancelled) return;
+        const parsed: AttrRow[] = res.rows
+          .map((r) => ({ cnt: Number(r.cnt), n: Number(r.n) }))
+          .filter((r) => Number.isFinite(r.cnt) && Number.isFinite(r.n));
+        setRows(parsed);
+        setError(null);
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [table, countCol, nCol, groupCol, chartKind]);
+
+  const result = useMemo(() => {
+    if (rows.length < 2) return null;
+    try {
+      const counts = rows.map((r) => Math.round(r.cnt));
+      const sizes = rows.map((r) => Math.round(r.n));
+      const chart = attributeChart(
+        chartKind,
+        counts,
+        chartKind === 'c' ? undefined : sizes,
+      );
+      const rules = evaluateRulesVariableLimits(chart.points, ruleSet);
+      return { chart, rules };
+    } catch { return null; }
+  }, [rows, chartKind, ruleSet]);
+
+  return (
+    <>
+      <div className="demo-controls">
+        <label className="demo-label">图类型</label>
+        <select className="tbl-name" value={chartKind} onChange={(e) => setChartKind(e.target.value as AttributeChartKind)} style={{ width: 90 }}>
+          {KINDS.map((k) => (<option key={k.id} value={k.id}>{k.label}</option>))}
+        </select>
+        <label className="demo-label">{attributeCountLabel(chartKind)}列</label>
+        <select className="tbl-name" value={countCol} onChange={(e) => setCountCol(e.target.value)} style={{ width: 120 }}>
+          {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+        </select>
+        {kindMeta.needN && (
+          <>
+            <label className="demo-label">样本量列</label>
+            <select className="tbl-name" value={nCol} onChange={(e) => setNCol(e.target.value)} style={{ width: 120 }}>
+              <option value="">— 每行 =1 —</option>
+              {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+            </select>
+          </>
+        )}
+        <label className="demo-label">分组聚合</label>
+        <select className="tbl-name" value={groupCol} onChange={(e) => setGroupCol(e.target.value)} style={{ width: 120 }}>
+          <option value="">— 关（每行一子组）—</option>
+          {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+        </select>
+        <label className="demo-label">规则</label>
+        <select className="tbl-name" value={ruleSet} onChange={(e) => setRuleSet(e.target.value as RuleSet)} style={{ width: 150 }}>
+          <option value="western-electric">Western Electric (4)</option>
+          <option value="nelson">Nelson (8)</option>
+          <option value="all">全部（WE+Nelson）</option>
+        </select>
+      </div>
+      <p className="hint" style={{ marginTop: 4 }}>
+        {attributeChartLabel(chartKind)} —— {kindMeta.desc}。
+        {kindMeta.needN
+          ? '每行 = 一个子组时选「计数列 + 样本量列」；开了分组聚合则按分组列 GROUP BY（计数与样本量分别求和）。'
+          : '每行 = 一个恒定检验区域的缺陷计数；区域大小会变请改用 u 图。'}
+      </p>
+
+      {error && <p className="error">属性图查询错误：{error}</p>}
+
+      {result ? (
+        <AttributeChartView chart={result.chart} rules={result.rules} />
+      ) : (
+        !error && <p className="hint">数据不足：至少 2 个子组（选择计数列{kindMeta.needN ? '与样本量列' : ''}）。</p>
+      )}
+    </>
+  );
+}
+
+// ── 属性图 SVG：CL 水平线 + 阶梯形逐点控制限 + 违规高亮 ────────────────
+
+function AttributeChartView({ chart, rules }: { chart: AttributeChartResult; rules: RuleEvaluation }) {
+  const flagged = new Set(rules.flaggedIndices);
+  const k = chart.points.length;
+  const W = 680, H = 200, PAD_L = 60, PAD_R = 20, PAD_T = 20, PAD_B = 30;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+  const values = chart.points.map((p) => p.value);
+  const ucls = chart.points.map((p) => p.ucl);
+  const lcls = chart.points.map((p) => p.lcl);
+  const vMin = Math.min(...values, ...lcls, chart.centerLine);
+  const vMax = Math.max(...values, ...ucls, chart.centerLine);
+  const vRange = vMax - vMin || 1;
+  const xOf = (i: number) => PAD_L + (k === 1 ? plotW / 2 : (i / (k - 1)) * plotW);
+  const yOf = (v: number) => PAD_T + plotH - ((v - vMin) / vRange) * plotH;
+  const pathD = chart.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
+
+  // 阶梯限折线：相邻点限不同才出现竖直跳变（Minitab 风格）
+  const stepPath = (get: (i: number) => number): string => {
+    let d = '';
+    for (let i = 0; i < k; i++) {
+      const x = xOf(i), y = yOf(get(i));
+      if (i === 0) { d += `M${x.toFixed(1)},${y.toFixed(1)}`; continue; }
+      const prevY = yOf(get(i - 1));
+      if (Math.abs(prevY - y) > 0.3) d += ` L${((xOf(i - 1) + x) / 2).toFixed(1)},${prevY.toFixed(1)} L${((xOf(i - 1) + x) / 2).toFixed(1)},${y.toFixed(1)}`;
+      d += ` L${x.toFixed(1)},${y.toFixed(1)}`;
+    }
+    return d;
+  };
+
+  // p 图 CL 是不合格品率（百分数直观）；u 是「缺陷数/单位」（小数）；np/c 是计数
+  const fmt = (v: number) => chart.kind === 'p' ? (v * 100).toFixed(2) + '%' : v.toFixed(3);
+  // p 图的百分数语义：CL 是比率；u 是比率（缺陷/单位）；np/c 是计数
+  const verdictLabel = rules.stable ? '受控' : `不受控（${rules.violations.length} 违规）`;
+  const verdictCls = rules.stable ? 'badge ok' : 'badge warn';
+  const uclRange = Math.min(...ucls) === Math.max(...ucls)
+    ? fmt(ucls[0])
+    : `${fmt(Math.min(...ucls))}–${fmt(Math.max(...ucls))}`;
+  const lclRange = Math.min(...lcls) === Math.max(...lcls)
+    ? fmt(lcls[0])
+    : `${fmt(Math.min(...lcls))}–${fmt(Math.max(...lcls))}`;
+
+  return (
+    <div>
+      <div className="demo-controls" style={{ marginTop: 12 }}>
+        <span className={verdictCls}>{verdictLabel}</span>
+        <span className="demo-label">CL={fmt(chart.centerLine)}</span>
+        <span className="demo-label">UCL={uclRange}</span>
+        <span className="demo-label">LCL={lclRange}</span>
+        <span className="demo-label">子组={k}</span>
+        <span className="demo-label">n̄={chart.nbar.toFixed(1)}</span>
+        {!chart.normalApproxOk && <span className="badge warn">正态近似不足</span>}
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
+        <line x1={PAD_L} x2={W - PAD_R} y1={yOf(chart.centerLine)} y2={yOf(chart.centerLine)} stroke="#4a90d9" strokeWidth={1} />
+        <path d={stepPath((i) => chart.points[i].ucl)} fill="none" stroke="#ff6b6b" strokeWidth={1} strokeDasharray="4,3" />
+        <path d={stepPath((i) => chart.points[i].lcl)} fill="none" stroke="#ff6b6b" strokeWidth={1} strokeDasharray="4,3" />
+        <text x={W - PAD_R + 2} y={yOf(chart.centerLine) + 3} fill="#8292aa" fontSize={9}>{fmt(chart.centerLine)}</text>
+        <path d={pathD} fill="none" stroke="#5ea5e6" strokeWidth={1.2} />
+        {chart.points.map((p, i) => (
+          <circle key={i} cx={xOf(i)} cy={yOf(p.value)} r={flagged.has(i) ? 4 : 2.5}
+            fill={flagged.has(i) ? '#ff4d4d' : '#5ea5e6'}
+            stroke={flagged.has(i) ? '#ffaaaa' : 'none'} strokeWidth={flagged.has(i) ? 1 : 0} />
+        ))}
+      </svg>
+
+      {chart.warnings.length > 0 && (
+        <div style={{ marginTop: 8 }}>
+          {chart.warnings.map((w, i) => (
+            <p key={i} className="hint" style={{ color: '#e7a570', margin: '2px 0' }}>⚠ {w}</p>
+          ))}
+        </div>
+      )}
+
+      {rules.violations.length > 0 && (
+        <table className="stats-table" style={{ marginTop: 8 }}>
+          <thead><tr><th>规则</th><th>名称</th><th>方向</th><th>受影响点</th><th>说明</th></tr></thead>
+          <tbody>
+            {rules.violations.map((v, i) => (
+              <tr key={i}>
+                <td><code>{v.ruleId}</code>{v.equivalentRuleIds && <span className="note"> (≡{v.equivalentRuleIds.join(',')})</span>}</td>
+                <td>{v.name}</td>
+                <td>{v.direction === 'upper' ? '↑' : v.direction === 'lower' ? '↓' : v.direction === 'both' ? '↕' : '—'}</td>
+                <td>{v.indices.slice(0, 8).map((idx) => idx + 1).join(',')}{v.indices.length > 8 ? '…' : ''}</td>
+                <td style={{ fontSize: '11px' }}>{v.explanation}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
+        控制限逐子组计算（p 图 σᵢ = √(p̄(1−p̄)/nᵢ)，c 图 σ = √c̄）；
+        变样本量时限呈阶梯形，判异在逐点标准化 z 空间进行。
+      </p>
+    </div>
+  );
+}

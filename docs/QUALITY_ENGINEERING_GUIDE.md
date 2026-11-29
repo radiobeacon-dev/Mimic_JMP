@@ -1,8 +1,8 @@
 # 质量工程模块开发与测试文档
 
-> **范围**：Phase 2 质量工程主线的第一垂直切片 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）。
-> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）。
-> **代码规模**：内核 3 文件 1483 行 + UI 591 行 + 测试 419 行，**零新依赖**。
+> **范围**：Phase 2 质量工程主线 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）/ **属性控制图 p·np·c·u**。
+> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）、属性图（内核 + UI + e2e）。
+> **代码规模**：内核 4 文件（spcCore/rules/msa/attribute）+ UI（QualityPanel + AttributeSubPanel）+ 测试，**零新依赖**。
 > 本文档不构成 AIAG / Bosch / VDA 合规认证声明；正式发布前须由计量/质量工程师审阅。
 
 ---
@@ -27,15 +27,19 @@
 ```
 src/lib/qe/                  # 质量工程内核（纯 JS，可被 Node 类型擦除直接执行）
 ├── spcCore.ts   (569 行)    # 控制图常数 / 概率函数 / 控制限 / 能力指数
-├── rules.ts     (361 行)    # WE4 + Nelson 8 判异规则引擎
-└── msa.ts       (553 行)    # Type-1 量具研究 + 交叉 Gage R&R
+├── rules.ts     (382 行)    # WE4 + Nelson 8 判异规则引擎（含变限图支持）
+├── msa.ts       (553 行)    # Type-1 量具研究 + 交叉 Gage R&R
+└── attribute.ts (236 行)    # 属性控制图 p / np / c / u
 
 src/components/
-└── QualityPanel.tsx (591 行)# 三子标签 UI（SPC / Type-1 / Gage R&R）
+├── QualityPanel.tsx         # 四子标签 UI（SPC / 属性图 / Type-1 / Gage R&R）
+└── AttributeSubPanel.tsx    # 属性图子面板（249 行，含阶梯限 SVG）
 
 spike/scripts/
-├── test_spc.mjs        (220 行)  # 内核单测 99 项
-└── e2e_quality_msa.mjs (199 行)  # 浏览器端到端 19 项
+├── test_spc.mjs          (220 行)  # 内核单测 99 项
+├── test_attribute.mjs    (215 行)  # 属性图内核单测 48 项
+├── e2e_quality_msa.mjs   (199 行)  # 浏览器端到端 19 项
+└── e2e_attribute.mjs     (169 行)  # 属性图浏览器端到端 10 项
 ```
 
 三条既有架构原则全部遵守：
@@ -117,17 +121,63 @@ Cgk 95% CI：Bissell 正态近似（与 Cpk 同构）
 1. `%Contribution` 恒等式是 **GRR+PV=100%**（因 GRR²=EV²+AV²），不是 EV+AV+GRR+PV=100%（那会重复计 GRR）。
 2. `%StudyVar` **不求和 = 100%**，因为 √a+√b ≥ √(a+b)，只有某项为 0 时才等号。
 
+### 3.4 `attribute.ts` —— 属性控制图 p / np / c / u
+
+计数型数据（合格/不合格、缺陷数）的控制图。输入统一为「每子组计数 + 可选样本大小」：
+
+```ts
+attributeChart(kind: 'p'|'np'|'c'|'u', counts: number[], sizes?: (number|null)[])
+  → AttributeChartResult { kind, points[], centerLine, nbar, varyingN,
+                           normalApproxOk, warnings[] }
+// 每个 point 自带 CL/UCL/LCL —— UI 画阶梯限、判异逐点标准化都靠它
+```
+
+| 图 | 统计量 | 中心线 | 控制限（±3σ） | 约束 |
+|---|---|---|---|---|
+| **p** | 不合格品率 | **p̄ = Σcount/Σn（加权）** | CL ± 3√(p̄(1−p̄)/nᵢ)，LCL 截断 0 | 支持变 n |
+| **np** | 不合格品数 | n·p̄ | n·p̄ ± 3√(n·p̄(1−p̄)) | **n 必须恒定**，否则抛错提示改用 p |
+| **c** | 缺陷数（Poisson） | c̄ = Σcount/k | c̄ ± 3√c̄ | 检验区域恒定 |
+| **u** | 单位缺陷数 | **ū = Σcount/Σn（加权）** | ū ± 3√(ū/nᵢ) | 支持变区域 |
+
+**四个正确性要点**（均为业界常见实现错误，单测逐条钉死）：
+1. **加权中心线**：变 n 时 p̄ = Σcount/Σn ≠ 各 p̂ᵢ 的简单平均。简单平均会给出错误的 CL 与 σ。
+2. **逐点控制限**：变 n 时每点 σᵢ 不同，限必须逐点携带（阶梯形绘制 + 逐点判异），不能用统一限。
+3. **恒等关系校验**：np ≡ p×n（同数据两图违规集合完全一致）、固定 n 时 u ≡ c/n。
+4. **判异在 z 空间**：`rules.ts` 新增 `evaluateRulesVariableLimits(points)`——
+   逐点 zᵢ=(valueᵢ−CLᵢ)/σᵢ（σᵢ=(UCLᵢ−CLᵢ)/3）后复用与定限图同构的 WE/Nelson 引擎。
+   单测含对照组：变限数据用**正确逐限**判为受控、用**统一窄限**会误报 WE1，证明逐点化必要。
+
+**近似准则（警告不报错）**：p/np 要求 n̄p̄≥5 且 n̄(1−p̄)≥5；c/u 要求 c̄≥1 / ū≥1。
+不满足时 `normalApproxOk=false` + warnings（正态近似尾部概率严重失真——
+单测用精确二项尾概率验证：P(X≥7|n=100,p=0.02)=0.004062，约为名义 0.00135 的 3 倍）。
+全零计数给退化警告（CL=UCL=LCL=0 无法判异）。
+
+**输入校验**（全部抛错）：k<2、计数为负/非整数/NaN、n 非正整数、counts 与 sizes 长度不一、
+np/c 收到变 n。
+
 ---
 
 ## 4. UI 设计（`QualityPanel.tsx`）
 
-质量面板挂在顶部「质量」标签页下，内部再分三个子标签：
+质量面板挂在顶部「质量」标签页下，内部再分四个子标签：
 
 | 子标签 | 交互 | 输出 |
 |---|---|---|
 | **SPC 控制图** | 选列 + 图类型(I-MR/X̄-R/X̄-S) + 子组n + 规则集 + USL/LSL | SVG 控制图（违规点红色高亮）+ 违规详情表 + 能力指标表 |
+| **属性图** | 图类型(p/np/c/u) + 计数列 + 样本量列(c 图无) + 分组聚合 + 规则集 | SVG 阶梯限控制图 + CL/UCL/LCL 摘要（p 图百分数、变 n 显示区间）+ 违规表 + 近似警告 |
 | **Type-1 量具** | 测量列 + 参考值 + USL + LSL + 分辨率 | Cg/Cgk/偏差/t/95%CI 表 + 三色判定 badge |
 | **Gage R&R** | 零件列 + 操作者列 + 测量值列 + 方法(ANOVA/均值极差) + USL/LSL | EV/AV/GRR/PV/TV 表 + %Contribution/%StudyVar/%Tolerance + ndc + AIAG 判定 |
+
+属性图子面板（`AttributeSubPanel.tsx`）要点：
+- **两种取数模式**：默认「每行 = 一个子组」（直接读计数列 [+ n 列]）；开「分组聚合」则
+  `GROUP BY 分组列`，计数与样本量分别 SUM（每行是检验单元时聚合出子组）。
+- **阶梯形控制限**：变 n 时 UCL/LCL 逐点不同，SVG 以 Minitab 风格阶梯折线绘制
+  （相邻点限差 >0.3px 才插入竖直跳变）。
+- **c 图忽略残留 n 列选择**：切到 c 图时 UI 隐藏样本量列选择器，但 React state 可能残留
+  自 p 图选过的列名——取数处用 `useN = chartKind !== 'c' && nCol !== ''` 强制忽略，
+  否则跨表查询引用不存在的列直接报错。
+- **p 图百分数语义**：CL/UCL/LCL 显示为 `2.83%`；变 n 时压缩为区间 `UCL=5.35%–7.78%`。
+  u 图是「缺陷数/单位」，**不**用百分数。
 
 UI 工程要点：
 - **按需查询**：Gage R&R 长格式数据仅在切到 `gagerr` 子标签时拉取（`subTab` 条件守卫），避免首屏无效查询。
@@ -155,13 +205,30 @@ UI 工程要点：
 2. 正弦 125 点的整体 σ 反而小于组内 σ，违背"Pp≤Cp"前提 → 改用 PRNG + 显式 σ_within。
 3. A2(n=2)/D4(n=2,9) 差 0.0006 属表值 3 位小数舍入，容差从 5e-4 放宽到 1e-3。
 
-### 5.2 端到端测试（`e2e_quality_msa.mjs`，**19 项全绿**）
+### 5.2 属性图内核单测（`test_attribute.mjs`，**48 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① p 图基准 | Montgomery 例 6-1 数据（合计 60/2500 → **p̄=0.024 加权**），CL/σ/UCL 数值逐位 |
+| ② np 恒等 | np ≡ p×n：CL、控制限、违规集合完全一致 |
+| ③ c 图 | c̄=5 → UCL=5+3√5；Poisson σ=√c̄ |
+| ④ u 图 | u ≡ c/n（固定区域）；变区域 ū 加权；ū<1 触发近似警告 |
+| ⑤ 精确尾概率 | 独立实现二项 pmf 核算 P(X≥7\|100,0.02)=0.004062 ≈ 名义 0.00135 的 3 倍 → 佐证「警告不报错」策略 |
+| ⑥ 判异接入 | 变限逐点 z 化：正确逐限受控 vs 统一窄限误报 WE1 对照组 |
+| ⑦ 输入校验 | k<2 / 负数 / 非整数 / NaN / 长度不齐 / np·c 变 n 等 9 项抛错 |
+
+**踩坑记录**：首跑 43/48，5 项失败**全部是测试夹具自己算错**（p̄ 用了简单平均、
+ū 期望值算错、警告用例选错数据、二项参考值手算错），内核逻辑零改动——
+用 `node -e` 独立重算参考值后修正断言。
+
+### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **10 项**全绿）
 
 Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）：
 
+`e2e_quality_msa.mjs`（19 项）：
 ```
 1. 导入 Type-1 CSV（30 行重复测量）→ 成功
-2. 切「质量」标签 → 三个子标签可见 + SPC 控制图 SVG 渲染
+2. 切「质量」标签 → 四个子标签可见 + SPC 控制图 SVG 渲染
 3. Type-1 子面板 → 填参考值/USL/LSL → Cg/Cgk/偏差/p值表全出 + 判定 badge
    （实测 Cg=1.0886，mean=10.00263, s=0.00306）
 4. 导入 Gage R&R CSV（5零件×3操作者×3重复=45行平衡）→ 选三列
@@ -170,39 +237,57 @@ Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）�
 5. 方法切换 → 均值极差法仍有完整 GRR 结果
 ```
 
-### 5.3 回归链路
+`e2e_attribute.mjs`（10 项）：
+```
+1. 四子标签全部可见
+2. p 图变 n：导入 20 子组（n=80..400，末组 40/200 超限）
+   → badge「不受控（5 违规）」、CL=2.83%（加权）、UCL=5.35%–7.78%（区间显示）
+   → 变 n 阶梯限提示、超限点触发 WE1
+3. c 图切换：CL=6.000（计数语义）且无「样本量列」选择器
+4. 警告区结构（触发逻辑由内核单测覆盖）
+```
+
+桌面实测（`e2e_quality_desktop.mjs`，CDP 9222 连真实 Tauri WebView2 窗口）已含
+Type-1 / GRR / 属性图全链路与截图。
+
+### 5.4 回归链路
 
 | 命令 | 结果 |
 |---|---|
 | `npm run test:spc` | **99/99** |
-| `npm run test:e2e:suite` | **6/6**（含新增 quality_msa） |
+| `npm run test:attribute` | **48/48** |
+| `npm run test:e2e:suite` | **7/7** |
 | `npm run verify:all` | **exit 0**（typecheck + build + Phase 0 + 全部单测 + S5 + 合规） |
 
-e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / **`quality_msa`(19 新增)**。
+e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / **`attribute`(10 新增)**。
 
 ---
 
 ## 6. 本轮修的回归
 
-新增「质量」标签页使顶部标签从 5 个变 6 个，`e2e_full_workflow.mjs` 的
-`check('顶部菜单 6 个标签页', ... === 6)` 断言需同步更新（原写死 `=== 5`）。
-这是唯一被本轮改动破坏的既有测试，已修复，无其他回归。
+- 新增「质量」标签页使顶部标签从 5 个变 6 个，`e2e_full_workflow.mjs` 的
+  `check('顶部菜单 6 个标签页', ... === 6)` 断言需同步更新（原写死 `=== 5`）。
+- 属性图使质量子标签从 3 个变 4 个，`e2e_quality_msa.mjs` / `e2e_quality_desktop.mjs`
+  的「三个子标签可见」断言同步改为「四个子标签可见」。
+- `rules.ts` 重构为共用 `evaluateZ()`——定限图 API（`evaluateRules`）行为不变，
+  99 项 SPC 回归全绿确认无破坏。
 
 ---
 
 ## 7. 局限与后续
 
 **当前局限**
-- 控制图仅支持**等子组**（变限 X̄-R/S 图暂不支持）。
+- 计量控制图仅支持**等子组**（变限 X̄-R/S 图暂不支持；属性图已支持变 n）。
 - Gage R&R 仅支持**平衡**数据（每零件×操作者相同重复次数），不平衡数据抛错。
 - Type-1 / Gage R&R 的 %Tolerance 需手动填 USL/LSL（未从列元数据自动带出）。
-- MSA 内核已就绪但**尚未在 Tauri 桌面窗口内实测**（当前 e2e 走浏览器预览）。
+- 属性图未做 Phase I 定限冻结、laney u′/p′ 图（过散数据）、P 图精确限（Binomial limit）。
 
 **Phase 2 质量工程后续待做**
-- 扩展控制图：p/np/c/u 属性图、I-MR-S、变限图。
-- MSA 扩展：交叉 Gage R&R 增量法、线性度/偏倚研究、属性一致性分析。
+- ~~扩展控制图：p/np/c/u 属性图~~ ✅ 已完成；剩余：I-MR-S、变限计量图、moving range 子组。
+- MSA 扩展：交叉 Gage R&R 增量法、线性度/偏倚研究、属性一致性分析（Kappa）。
 - Phase I/II 控制图：从稳定基期定限 → 冻结 → 判后续数据。
 - 规格限从列元数据自动带出（省去手动填写）。
+- 图形增强：Pareto / 因果(鱼骨)图。
 - **DOE 设计向导**（另一条主线，须先攻 webR 浏览器化）。
 
 **下一步建议**：把质量面板在 Tauri 桌面窗口（`tools\start-dev.cmd`）实测一遍，

@@ -3,8 +3,9 @@
 // 质量工程面板 —— SPC 控制图 + 判异规则 + 过程能力 + Type-1 量具研究 + Gage R&R。
 // 对应 DEVELOPMENT_PLAN.md §Phase 2「质量工程」。
 //
-// 三个子面板（子标签页切换）：
-//   · SPC：控制图 + 判异规则高亮 + 过程能力（Cp/Cpk/Pp/Ppk）
+// 四个子面板（子标签页切换）：
+//   · SPC：计量控制图 + 判异规则高亮 + 过程能力（Cp/Cpk/Pp/Ppk）
+//   · 属性图：p / np / c / u（AttributeSubPanel，变 n 阶梯限 + 变限判异）
 //   · Type-1：单件重复测量 Cg/Cgk + 偏差 t 检验 + 置信区间（Bosch/VDA5）
 //   · Gage R&R：零件×操作者×重复交叉分析（AIAG ANOVA / 均值极差法）
 //
@@ -20,14 +21,16 @@ import {
 } from '../lib/qe/spcCore';
 import { evaluateRules, type RuleSet, type RuleEvaluation } from '../lib/qe/rules';
 import { type1GageStudy, crossedGageRR, type Type1Result, type GageRRResult } from '../lib/qe/msa';
+import AttributeSubPanel from './AttributeSubPanel';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 type ChartKind = 'i-mr' | 'xbar-r' | 'xbar-s';
-type QeSubTab = 'spc' | 'type1' | 'gagerr';
+type QeSubTab = 'spc' | 'attr' | 'type1' | 'gagerr';
 type GageRRMethod = 'anova' | 'average-range';
 
 const QE_SUB_TABS: { id: QeSubTab; label: string; hint: string }[] = [
-  { id: 'spc', label: 'SPC 控制图', hint: '控制图 · 判异 · 能力' },
+  { id: 'spc', label: 'SPC 控制图', hint: '计量 · 判异 · 能力' },
+  { id: 'attr', label: '属性图', hint: 'p · np · c · u' },
   { id: 'type1', label: 'Type-1 量具', hint: 'Cg / Cgk · 偏差检验' },
   { id: 'gagerr', label: 'Gage R&R', hint: 'EV · AV · GRR · ndc' },
 ];
@@ -194,7 +197,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   return (
     <section className="card wide">
       <h2>
-        质量工程 <span className="note">SPC · 判异规则 · 过程能力 · MSA</span>
+        质量工程 <span className="note">SPC · 属性图 · 判异规则 · 过程能力 · MSA</span>
       </h2>
 
       {/* 子标签页 */}
@@ -257,6 +260,9 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
               {capResult && <CapabilityView cap={capResult} />}
             </>
           )}
+
+          {/* ══ 属性图子面板（p / np / c / u）══ */}
+          {subTab === 'attr' && <AttributeSubPanel table={table} cols={cols} />}
 
           {/* ══ Type-1 子面板 ══ */}
           {subTab === 'type1' && (

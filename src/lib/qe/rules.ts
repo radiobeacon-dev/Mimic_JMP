@@ -290,9 +290,30 @@ export function evaluateRules(
   ruleSet: RuleSet = 'all',
 ): RuleEvaluation {
   const values = points.map((p) => p.value);
-  const sigmaPoint = (ucl - centerLine) / 3;
-  const { z } = toZ(values, centerLine, sigmaPoint);
+  const { z } = toZ(values, centerLine, (ucl - centerLine) / 3);
+  return evaluateZ(z, ruleSet);
+}
 
+/**
+ * 对**逐点变控制限**的图（属性 p / u 图变样本量）跑判异规则。
+ *
+ * 变 n 时各点 σᵢ 不同，zone 划分必须逐点标准化：
+ *   zᵢ = (xᵢ − CLᵢ) / σᵢ，σᵢ = (UCLᵢ − CLᵢ) / 3。
+ * 标准化之后所有规则与定限图完全同构（同侧、趋势、交替均在 z 空间判定）。
+ */
+export function evaluateRulesVariableLimits(
+  points: { value: number; centerLine: number; ucl: number }[],
+  ruleSet: RuleSet = 'all',
+): RuleEvaluation {
+  const z = points.map((p) => {
+    const sigma = (p.ucl - p.centerLine) / 3;
+    return sigma > 0 ? (p.value - p.centerLine) / sigma : 0;
+  });
+  return evaluateZ(z, ruleSet);
+}
+
+/** z 空间的规则引擎主流程（定限图与变限图共用）。 */
+function evaluateZ(z: number[], ruleSet: RuleSet): RuleEvaluation {
   let raw: Violation[] = [];
   if (ruleSet === 'western-electric' || ruleSet === 'all') {
     raw.push(...rule1(z, 'WE1', '超出 3σ 控制限'));

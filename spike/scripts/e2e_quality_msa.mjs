@@ -114,7 +114,8 @@ try {
   // 切到 type1 列，控制图应渲染（用 reading 列）
   const spcSection = qp();
   const hasSubTabs = await spcSection.locator('button[data-qe-tab="spc"]').isVisible().catch(() => false);
-  check('三个子标签可见', hasSubTabs &&
+  check('四个子标签可见', hasSubTabs &&
+    await spcSection.locator('button[data-qe-tab="attr"]').isVisible().catch(() => false) &&
     await spcSection.locator('button[data-qe-tab="type1"]').isVisible().catch(() => false) &&
     await spcSection.locator('button[data-qe-tab="gagerr"]').isVisible().catch(() => false));
   // 控制图 SVG 应渲染（I-MR 默认）

@@ -83,6 +83,20 @@ for (let pi = 0; pi < 5; pi++) {
 const grrCsvPath = join(tmpDir, 'qe_grr.csv');
 writeFileSync(grrCsvPath, grrCsv);
 
+// 属性图 CSV：20 子组变 n（80..400），末组 40/200 明显超限
+let attrCsv = 'batch,n,defects\n';
+let s3 = 777;
+for (let i = 0; i < 19; i++) {
+  s3 = (s3 * 1103515245 + 12345) & 0x7fffffff;
+  const n = 80 + Math.floor((s3 / 0x7fffffff) * 320);
+  s3 = (s3 * 1103515245 + 12345) & 0x7fffffff;
+  const defects = Math.max(0, Math.round(n * 0.02 + ((s3 / 0x7fffffff) - 0.5) * 4));
+  attrCsv += `${i + 1},${n},${defects}\n`;
+}
+attrCsv += '20,200,40\n';
+const attrCsvPath = join(tmpDir, 'attr_p.csv');
+writeFileSync(attrCsvPath, attrCsv);
+
 async function importCsv(path, tableName) {
   await switchTab('data');
   const di = page.locator('section', { has: page.locator('h2', { hasText: '数据导入' }) });
@@ -117,7 +131,8 @@ try {
   const spcSection = qp();
   check('质量面板可见', await spcSection.isVisible());
   const hasSubTabs = await spcSection.locator('button[data-qe-tab="spc"]').isVisible().catch(() => false);
-  check('三个子标签可见', hasSubTabs &&
+  check('四个子标签可见', hasSubTabs &&
+    await spcSection.locator('button[data-qe-tab="attr"]').isVisible().catch(() => false) &&
     await spcSection.locator('button[data-qe-tab="type1"]').isVisible().catch(() => false) &&
     await spcSection.locator('button[data-qe-tab="gagerr"]').isVisible().catch(() => false));
   const svgCount = await spcSection.locator('svg').count().catch(() => 0);
@@ -179,13 +194,39 @@ try {
   check('均值极差法仍有 GRR 结果', grrTableText2.includes('GRR') && grrTableText2.includes('EV'));
   await snap('06_grr_avg_range');
 
+  // ══ 7. 属性图子面板（p 图变 n → 阶梯限）════════════════════════════
+  console.log('\n--- 7. 属性图子面板 ---');
+  const importMsg3 = await importCsv(attrCsvPath, 'attr_p');
+  check('属性图数据导入成功（20 行）', importMsg3.includes('20'), importMsg3 || '(空)');
+  await switchTab('quality');
+  await page.waitForTimeout(1500);
+  await switchQeSub('attr');
+  await page.waitForTimeout(1200);
+  // attr 子面板选择器：图类型 / 计数列 / 样本量列 / 分组聚合 / 规则
+  const aSelects = spcSection.locator('select');
+  check('属性图有 ≥5 个选择器', (await aSelects.count()) >= 5, 'selects=' + (await aSelects.count()));
+  await aSelects.nth(1).selectOption('defects');
+  await page.waitForTimeout(700);
+  await aSelects.nth(2).selectOption('n');
+  await page.waitForTimeout(1500);
+  const attrBadge = await spcSection.locator('.badge').first().textContent().catch(() => '');
+  check('p 图判定 badge 出现', /受控|不受控/.test(attrBadge || ''), 'badge=' + (attrBadge || '').slice(0, 60));
+  const attrLabels = (await spcSection.locator('.demo-label').allTextContents()).join('|');
+  check('p 图 CL 百分数显示', /CL=\d+\.\d+%/.test(attrLabels), attrLabels.slice(0, 140));
+  check('变 n → UCL 显示区间', /UCL=[\d.]+%–[\d.]+%/.test(attrLabels), attrLabels.slice(0, 200));
+  check('子组=20', attrLabels.includes('子组=20'));
+  check('变 n 阶梯限提示出现', (await spcSection.locator('text=样本大小在').count()) >= 1);
+  const attrViol = await spcSection.locator('table.stats-table').first().textContent().catch(() => '');
+  check('超限点触发 WE1 违规', attrViol.includes('WE1'), attrViol.slice(0, 100));
+  await snap('07_attribute');
+
 } catch (e) {
   console.error('\n测试异常：', e.message);
   fail++;
 }
 
-// ══ 7. 运行时错误收集 ════════════════════════════════════════════════
-console.log('\n--- 7. 运行时错误 ---');
+// ══ 8. 运行时错误收集 ════════════════════════════════════════════════
+console.log('\n--- 8. 运行时错误 ---');
 check('无 pageerror / console error', errors.length === 0,
   errors.length > 0 ? errors.slice(0, 3).join(' | ') : '');
 
