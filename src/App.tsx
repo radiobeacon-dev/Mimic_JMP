@@ -13,6 +13,7 @@ import DataImportPanel from './components/DataImportPanel';
 import DataCleanPanel from './components/DataCleanPanel';
 import AnalysisPanel from './components/AnalysisPanel';
 import ProfilerModal from './components/ProfilerModal';
+import QualityPanel from './components/QualityPanel';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / Parquet → DuckDB-Wasm', state: '内核+UI 已实现' },
@@ -34,13 +35,14 @@ const PRINCIPLES = [
 
 // ── 顶部菜单 / 标签页 ────────────────────────────────────────────────────
 // 面板按功能分组进菜单，点菜单才显示对应面板（JMP 多窗口形态，单屏不再一长串滚动）。
-type TabId = 'overview' | 'data' | 'analysis' | 'linked' | 'report';
+type TabId = 'overview' | 'data' | 'analysis' | 'linked' | 'quality' | 'report';
 
 const TABS: { id: TabId; label: string; hint: string }[] = [
   { id: 'overview', label: '概览', hint: '状态 · 原则 · 路线' },
   { id: 'data', label: '数据', hint: '导入 · 清洗' },
   { id: 'analysis', label: '分析', hint: '数据表 · Y/X 分析 · Graph Builder' },
   { id: 'linked', label: '联动', hint: 'Linked Brushing' },
+  { id: 'quality', label: '质量', hint: 'SPC · 能力 · MSA' },
   { id: 'report', label: '报告', hint: '.mjmp · 导出' },
 ];
 function Row({ label, value }: { label: string; value: string }) {
@@ -231,6 +233,10 @@ export default function App() {
             <LinkedBrushingDemo store={store} />
             <VegaLinkedView store={store} />
           </>
+        )}
+
+        {tab === 'quality' && (
+          <QualityPanel store={store} />
         )}
 
         {tab === 'report' && (
