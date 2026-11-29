@@ -57,19 +57,37 @@ if (Test-Path $cargoBin) {
   throw ('cargo bin not found: ' + $cargoBin)
 }
 
+# Vite 8 requires Node >= 20.19 / 22.12; project verified on 22.x.
+# If PATH resolves to an older node, prefer the newest Node under
+# %USERPROFILE%\.workbuddy\binaries\node\versions (fallback), else hard fail.
+function Get-NodeMajor([string]$nodeExe) {
+  try { [int](( & $nodeExe -v ) -replace '^v(\d+).*', '$1') } catch { 0 }
+}
+$needMajor = 22
 $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
-if (-not $npmCmd) {
+$nodeOk = $false
+if ($npmCmd) {
+  $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+  if ($nodeCmd -and (Get-NodeMajor $nodeCmd.Source) -ge $needMajor) { $nodeOk = $true }
+}
+if (-not $nodeOk) {
   $versions = Join-Path $env:USERPROFILE '.workbuddy\binaries\node\versions'
   if (Test-Path $versions) {
     $nodeDir = @(Get-ChildItem $versions -Directory | Sort-Object Name -Descending | Select-Object -First 1)
     if ($nodeDir.Count -gt 0) {
       $env:PATH = $nodeDir[0].FullName + ';' + $env:PATH
-      Step ('node bin  = ' + $nodeDir[0].FullName + ' (auto-detected)')
+      Step ('node bin  = ' + $nodeDir[0].FullName + ' (auto-detected, overrides older PATH node)')
     }
   }
 }
 $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
 if (-not $npmCmd) { throw 'npm not found on PATH; install Node.js >= 22.12 or add its folder to PATH.' }
+$nodeVer = ( & node -v )
+if ((Get-NodeMajor (Get-Command node).Source) -lt $needMajor) {
+  throw ("node $nodeVer is too old (Vite 8 needs >= 22.12 for this project). " +
+         'Install Node 22 LTS or ensure it precedes older Node folders in PATH.')
+}
+Step ('node     = ' + $nodeVer + ' (' + (Get-Command node).Source + ')')
 
 # --- 2. MSVC environment (pure directory enumeration, no reg.exe) -----------
 . (Join-Path $Root 'tools\msvc-env.ps1') -NoExec

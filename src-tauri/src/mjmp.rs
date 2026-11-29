@@ -14,6 +14,9 @@
 //! Phase 0 的架构红线同样适用：**R 包不进 .mjmp**，运行时由安装包自带的
 //! 预置 WASM 包经 NODEFS 挂载，因此文件本身不携带任何 GPL 二进制。
 
+// 常量当前由 TS 侧 `src/lib/mjmp.ts` 读写内核使用（格式常量镜像），
+// Rust 侧写入器实现后解除 allow。
+#![allow(dead_code)]
 pub const MANIFEST_ENTRY: &str = "manifest.json";
 pub const LAYOUT_ENTRY: &str = "layout.json";
 pub const DATA_PREFIX: &str = "data/";
