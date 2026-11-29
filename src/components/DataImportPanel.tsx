@@ -13,6 +13,7 @@ import { useRef, useState } from 'react';
 import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
 import { describeTable, type TableSchema } from '../lib/dataLayer';
 import { importFile, detectKind, previewCsv } from '../lib/dataImport';
+import { activeTableStore } from '../lib/activeTable';
 
 const DROP_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -62,6 +63,7 @@ export default function DataImportPanel() {
       setSchema(await describeTable(ddb.conn, tableName));
       setStatus('ready');
       setMessage(`已导入 ${res.numRows.toLocaleString()} 行 → 表 ${res.table}`);
+      activeTableStore.set(tableName); // 广播活动表切换（数据表/统计/清洗联动）
     } catch (e) {
       setStatus('error');
       setMessage(`导入失败：${String((e as Error).message ?? e)}`);
@@ -77,6 +79,7 @@ export default function DataImportPanel() {
       setSchema(await describeTable(ddb.conn, 'demo_runs'));
       setStatus('ready');
       setMessage('已载入 demo_runs（2000 行工业数据：温度/良率/机台）');
+      activeTableStore.set('demo_runs');
     } catch (e) {
       setStatus('error');
       setMessage(`载入 demo 失败：${String((e as Error).message ?? e)}`);

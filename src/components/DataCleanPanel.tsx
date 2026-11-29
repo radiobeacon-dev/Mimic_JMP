@@ -7,10 +7,11 @@
 //   · 表名输入 → 「诊断」→ screenTable() 出三块诊断（缺失 / 离群 / 重复）。
 //   · 批量处理按钮：删除含 NULL 的行 / 填充均值 / 删离群行（选列）/ 删重复行。
 //   · 处理后可重新诊断，验证效果。
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { getBrowserDuckDb } from '../lib/duckdbBrowser';
 import { screenTable, deleteMissingRows, fillMissingMean, deleteOutlierRows, deleteDuplicateRows, type ScreenReport, type CleanResult } from '../lib/dataClean';
 import { type DuckDbConn } from '../lib/dataLayer';
+import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -20,12 +21,18 @@ function fmt(v: number | null | undefined, digits = 3): string {
 }
 
 export default function DataCleanPanel() {
-  const [table, setTable] = useState<string>('demo_runs');
+  const [table, setTable] = useState<string>(() => activeTableStore.get());
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [message, setMessage] = useState<string | null>(null);
   const [report, setReport] = useState<ScreenReport | null>(null);
   const [outlierCol, setOutlierCol] = useState<string>('');
   const [result, setResult] = useState<CleanResult | null>(null);
+
+  // 订阅活动表切换（导入成功后自动指向新表）
+  useEffect(() => {
+    const unsub: ActiveTableListener = (t) => setTable(t);
+    return activeTableStore.subscribe(unsub);
+  }, []);
 
   const diag = async () => {
     if (!IDENT.test(table)) { setMessage(`非法表名：${table}`); return; }

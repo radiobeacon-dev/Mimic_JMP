@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 数据表视图：加载到 DuckDB 的数据按全局 selection store 的谓词过滤后展示。
-// 对应 Phase 1「数据表联动高亮」—— 散点框选后，表格只显示命中的行，
-// 且共享同一个 selection store（架构原则 ②）。
+// 数据表视图：按全局 activeTable（活动表）+ selection store 的谓词过滤后展示。
+// 对应 Phase 1「数据表联动高亮」。活动表切换（数据导入成功后）自动重查。
+//
+// v2（2026-11-29）：改为通用 —— 不再写死 demo_runs / id,temp,yield,tool，
+// 而是订阅 activeTableStore，动态 describeTable + 动态列渲染。
+// selection ColumnMap 用表里前两个数值列（无则空，不参与框选联动）。
 import { useEffect, useMemo, useState } from 'react';
 import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
-import { describeTable, queryWithSelection, type QueryResult } from '../lib/dataLayer';
+import { describeTable, queryWithSelection, type QueryResult, type ColumnInfo } from '../lib/dataLayer';
 import { type SelectionStore, type SelectionSnapshot } from '../lib/selection';
-
-const TABLE = 'demo_runs';
-
-/** 表格列（数据层返回的列名 → 显示标签 + 是否右对齐）。 */
-const COLS: { key: string; label: string; align?: 'right' }[] = [
-  { key: 'id', label: 'id' },
-  { key: 'temp', label: '温度', align: 'right' },
-  { key: 'yield', label: '良率', align: 'right' },
-  { key: 'tool', label: '机台', align: 'right' },
-];
+import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 
 const MAX_ROWS = 100;
+
+/** 数值类型（可作 selection 的 x/y 轴）。 */
+const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 
 interface Props {
   store: SelectionStore;
@@ -28,24 +25,31 @@ export default function DataTable({ store }: Props) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [initMs, setInitMs] = useState<number | null>(null);
+  const [table, setTable] = useState<string>(() => activeTableStore.get());
+  const [cols, setCols] = useState<ColumnInfo[]>([]);
   const [totalRows, setTotalRows] = useState<number>(0);
   const [result, setResult] = useState<(QueryResult & { totalHits: number }) | null>(null);
   const [snap, setSnap] = useState<SelectionSnapshot>(() => store.getSnapshot());
 
   useEffect(() => store.subscribe(setSnap), [store]);
+  useEffect(() => {
+    const unsub: ActiveTableListener = (t) => setTable(t);
+    return activeTableStore.subscribe(unsub);
+  }, []);
 
-  // 首次挂载：加载 demo 数据进 DuckDB（浏览器，零外网）。
+  // 活动表变化 → 读 schema（列 + 行数），并确保 demo_runs 已建（仅首次）。
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         setStatus('loading');
         const ddb = await getBrowserDuckDb();
-        await ensureDemoTable();
-        const schema = await describeTable(ddb.conn, TABLE);
+        await ensureDemoTable(); // demo_runs 内置表，其他面板可能依赖
+        const schema = await describeTable(ddb.conn, table);
         if (cancelled) return;
+        setCols(schema.columns);
         setTotalRows(schema.numRows);
-        setInitMs(Math.round(ddb.instantiateMs));
+        setInitMs((m) => m ?? Math.round(ddb.instantiateMs));
         setStatus('ready');
       } catch (e) {
         if (!cancelled) {
@@ -55,9 +59,15 @@ export default function DataTable({ store }: Props) {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [table]);
 
-  // selection 变化 → 重查。ready 后才查，避免竞态。
+  // 数值列作 selection x/y 映射（前两个；导入表可能无标准 temp/yield）。
+  const columnMap = useMemo(() => {
+    const num = cols.filter((c) => NUMERIC.test(c.type)).map((c) => c.name);
+    return { x: num[0] ?? '', y: num[1] ?? '' };
+  }, [cols]);
+
+  // selection / 活动表变化 → 重查。ready 后才查，避免竞态。
   useEffect(() => {
     if (status !== 'ready') return;
     let cancelled = false;
@@ -66,10 +76,10 @@ export default function DataTable({ store }: Props) {
         const ddb = await getBrowserDuckDb();
         const res = await queryWithSelection(
           ddb.conn,
-          TABLE,
+          table,
           store,
-          { x: 'temp', y: 'yield' },
-          { limit: MAX_ROWS, orderBy: 'id' },
+          columnMap,
+          { limit: MAX_ROWS, orderBy: cols[0]?.name },
         );
         if (!cancelled) setResult(res);
       } catch (e) {
@@ -77,17 +87,17 @@ export default function DataTable({ store }: Props) {
       }
     })();
     return () => { cancelled = true; };
-  }, [status, snap.revision, store]);
+  }, [status, snap.revision, table, columnMap, cols, store]);
 
-  const predicate = useMemo(() => store.compile({ x: 'temp', y: 'yield' }), [snap, store]);
+  const predicate = useMemo(() => store.compile(columnMap), [snap, store, columnMap]);
 
   return (
     <section className="card wide">
       <h2>
-        数据表 <span className="note">DuckDB-Wasm · selection 联动</span>
+        数据表 <span className="note">DuckDB-Wasm · selection 联动 · 活动表: {table}</span>
       </h2>
 
-      {status === 'loading' && <p className="hint">正在初始化 DuckDB-Wasm 并加载数据…</p>}
+      {status === 'loading' && <p className="hint">正在加载表 {table}…</p>}
       {status === 'error' && <p className="error">数据层错误：{error}</p>}
 
       {status === 'ready' && result && (
@@ -114,25 +124,21 @@ export default function DataTable({ store }: Props) {
             <table className="datatable">
               <thead>
                 <tr>
-                  {COLS.map((c) => (
-                    <th key={c.key} style={c.align === 'right' ? { textAlign: 'right' } : undefined}>
-                      {c.label}
-                    </th>
+                  {cols.map((c) => (
+                    <th key={c.name}>{c.name}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {result.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={COLS.length} className="empty">无命中行 —— 在散点图上框选试试</td>
+                    <td colSpan={cols.length} className="empty">无命中行 —— 在散点图上框选试试</td>
                   </tr>
                 ) : (
                   result.rows.map((r, i) => (
-                    <tr key={String(r.id) ?? i}>
-                      {COLS.map((c) => (
-                        <td key={c.key} style={c.align === 'right' ? { textAlign: 'right' } : undefined}>
-                          {r[c.key] === null ? '—' : String(r[c.key])}
-                        </td>
+                    <tr key={String(r[cols[0]?.name] ?? i)}>
+                      {cols.map((c) => (
+                        <td key={c.name}>{r[c.name] === null || r[c.name] === undefined ? '—' : String(r[c.name])}</td>
                       ))}
                     </tr>
                   ))
