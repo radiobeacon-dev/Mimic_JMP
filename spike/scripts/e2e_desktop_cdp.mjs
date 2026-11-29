@@ -67,27 +67,26 @@ check('离群值块', await dc.locator('.stats-title', { hasText: '离群' }).is
 check('重复值块', await dc.locator('.stats-title', { hasText: '重复' }).isVisible());
 await snap('03_dataclean');
 
-// ── 4. ProfilerPanel ─────────────────────────────────────────────────
-console.log('\n--- 4. ProfilerPanel ---');
-const prof = page.locator('section', { has: page.locator('h2', { hasText: '单响应 Profiler' }) });
-check('ProfilerPanel 可见', await prof.isVisible());
-await page.waitForTimeout(6000);
-const predText = await prof.locator('.demo-hits').first().textContent().catch(() => '');
-check('预测值 + 95% PI', predText.includes('95% PI'), predText || '(空)');
-check('因子滑块 ≥2', (await prof.locator('input[type="range"]').count()) >= 2);
-await page.waitForTimeout(4000);
-check('Vega 图表渲染', (await prof.locator('svg, canvas').count()) > 0);
-const before = await prof.locator('.demo-hits').first().textContent();
-await prof.locator('input[type="range"]').first().fill('170');
-await page.waitForTimeout(800);
-const after = await prof.locator('.demo-hits').first().textContent();
-check('拖滑块预测值变化', before !== after, `${before?.trim().slice(0,20)} → ${after?.trim().slice(0,20)}`);
-await snap('04_profiler');
+// ── 4. AnalysisPanel ──────────────────────────────────────────────────
+console.log('\n--- 4. AnalysisPanel（可配置分析）---');
+const an = page.locator('section', { has: page.locator('h2', { hasText: 'JMP 可配置' }) });
+check('AnalysisPanel 可见', await an.isVisible());
+await page.waitForTimeout(2500);
+const yDefault = await an.locator('select').nth(0).inputValue().catch(()=>'');
+check('Y 选择器有值', yDefault.length > 0, `Y=${yDefault}`);
+const kindButtons = await an.locator('button.seg').allTextContents();
+check('4 种分析类型按钮', kindButtons.length === 4, kindButtons.join(', '));
+await an.locator('button.seg').nth(1).click();
+await page.waitForTimeout(2500);
+const fitText = await an.locator('.stats-grid').innerText().catch(()=>'');
+check('Fit Y by X 含 R²/p/CI', fitText.includes('R²') && fitText.includes('p 值') && fitText.includes('95% CI'));
+check('回归图渲染', (await an.locator('svg').count()) > 0);
+await snap('04_analysis');
 
-// ── 5. GraphBuilder / Stats / Mjmp / 报告回归 ────────────────────────
+// ── 5. GraphBuilder / Mjmp / 报告回归 ─────────────────────────────────
 console.log('\n--- 5. 其余面板回归 ---');
 check('GraphBuilder 卡片', await page.locator('text=Graph Builder').first().isVisible());
-check('StatsPanel 卡片', await page.locator('text=Distribution').first().isVisible());
+check('AnalysisPanel 卡片', await page.locator('text=Distribution').first().isVisible());
 check('MjmpPanel 卡片', await page.locator('text=mjmp').first().isVisible({ timeout: 4000 }).catch(() => false));
 check('导出报告卡片', await page.locator('text=导出报告').first().isVisible().catch(() => false));
 await snap('05_overview');

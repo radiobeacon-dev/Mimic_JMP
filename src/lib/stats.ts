@@ -375,3 +375,156 @@ export function logGamma(z: number): number {
   const t = z + g.length - 0.5;
   return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
 }
+
+// ---------------------------------------------------------------------------
+// 简单线性回归（Fit Y by X 连续 X 用）—— 纯 TS，selection 联动
+// ---------------------------------------------------------------------------
+
+export interface LinearRegressionResult {
+  y: string;
+  x: string;
+  n: number;
+  /** 斜率 / 截距 */
+  slope: number;
+  intercept: number;
+  /** 相关系数 r（Pearson） */
+  r: number;
+  /** 决定系数 R² */
+  r2: number;
+  /** 残差标准误（sqrt(MSE)） */
+  sigma: number | null;
+  /** 回归与残差自由度 */
+  dfReg: number;
+  dfRes: number;
+  /** F 统计量（= (SSR/dfReg) / (SSE/dfRes)） */
+  f: number | null;
+  /** 斜率 t 统计量 */
+  tSlope: number | null;
+  /** F 右尾 p 值 */
+  p: number | null;
+  /** 斜率 / 截距的 95% CI */
+  slopeCI: [number, number] | null;
+  interceptCI: [number, number] | null;
+  /** 残差标准误（同 sigma）别名，便于 UI 展示 */
+  se: number | null;
+}
+
+/**
+ * 一元线性回归 y = a + b·x（最小二乘）。
+ * selection 联动：只对命中子集计算（whereClause 由 store 编译）。
+ * 返回回归统计 + 95% CI（用 t 分布分位数，复用 tQuantile 思路）。
+ */
+export async function linearRegression(
+  conn: DuckDbConn,
+  table: string,
+  y: string,
+  x: string,
+  store: SelectionStore,
+  columns: ColumnMap = {},
+): Promise<LinearRegressionResult> {
+  assertIdent(table);
+  const colY = assertIdent(y);
+  const colX = assertIdent(x);
+  const where = whereClause(store.compile(columns));
+  const from = `FROM "${table}"${where}`;
+
+  // 物化 (x, y) 有效对（两者都非空）——小样本直接查出来在 JS 算，避免依赖 DuckDB 回归函数。
+  const res = materialize(await conn.query(
+    `SELECT "${colX}" AS x, "${colY}" AS y ${from} WHERE "${colX}" IS NOT NULL AND "${colY}" IS NOT NULL`,
+  ));
+  const pts = res.rows
+    .map((r) => ({ x: Number(r.x), y: Number(r.y) }))
+    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  const n = pts.length;
+  if (n < 3) {
+    return emptyRegression(colY, colX, n);
+  }
+
+  const meanX = pts.reduce((a, p) => a + p.x, 0) / n;
+  const meanY = pts.reduce((a, p) => a + p.y, 0) / n;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const p of pts) {
+    const dx = p.x - meanX;
+    const dy = p.y - meanY;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+  if (sxx <= 0) return emptyRegression(colY, colX, n);
+
+  const slope = sxy / sxx;
+  const intercept = meanY - slope * meanX;
+
+  // 残差
+  let sse = 0;
+  for (const p of pts) {
+    const fit = intercept + slope * p.x;
+    const r = p.y - fit;
+    sse += r * r;
+  }
+  const dfReg = 1;
+  const dfRes = n - 2;
+  const mse = dfRes > 0 ? sse / dfRes : null;
+  const sigma = mse !== null && mse > 0 ? Math.sqrt(mse) : null;
+
+  // SSR = syy - SSE（回归平方和）
+  const ssr = syy - sse;
+  const r2 = syy > 0 ? ssr / syy : null;
+  const r = r2 !== null ? Math.sign(sxy) * Math.sqrt(Math.abs(r2)) : null;
+  const f = mse !== null && mse > 0 && dfRes > 0 ? (ssr / dfReg) / mse : null;
+
+  // 斜率标准误：SE(b) = sqrt(MSE / Sxx)
+  const seSlope = sigma !== null ? sigma / Math.sqrt(sxx) : null;
+  const tSlope = seSlope !== null && seSlope > 0 ? slope / seSlope : null;
+
+  // p 值：F 分布右尾 → 用 betainc 算 P(F > f) = I_{df2/(df2+df1·f)}(df2/2, df1/2)
+  let p: number | null = null;
+  if (f !== null && f > 0 && dfRes > 0) {
+    const z = dfRes / (dfRes + dfReg * f);
+    p = betainc(dfRes / 2, dfReg / 2, z);
+  }
+
+  // 95% CI：b ± t_{0.975}(df) · SE(b)
+  let slopeCI: [number, number] | null = null;
+  let interceptCI: [number, number] | null = null;
+  if (sigma !== null && seSlope !== null && dfRes > 0) {
+    const t = tQuantile2(dfRes, 0.05);
+    slopeCI = [slope - t * seSlope, slope + t * seSlope];
+    // 截距标准误：SE(a) = sqrt(MSE · (1/n + meanX²/Sxx))
+    const seInt = sigma * Math.sqrt(1 / n + (meanX * meanX) / sxx);
+    interceptCI = [intercept - t * seInt, intercept + t * seInt];
+  }
+
+  return {
+    y: colY, x: colX, n, slope, intercept,
+    r: r ?? NaN, r2: r2 ?? NaN,
+    sigma, dfReg, dfRes, f, tSlope, p,
+    slopeCI, interceptCI, se: sigma,
+  };
+}
+
+function emptyRegression(y: string, x: string, n: number): LinearRegressionResult {
+  return {
+    y, x, n,
+    slope: NaN, intercept: NaN, r: NaN, r2: NaN,
+    sigma: null, dfReg: 1, dfRes: Math.max(0, n - 2),
+    f: null, tSlope: null, p: null,
+    slopeCI: null, interceptCI: null, se: null,
+  };
+}
+
+/** 学生 t 双侧 1-α 分位数 t_{1-α/2}(df) —— 与 profiler.ts 的 tQuantile 同算法，就地复制避免循环依赖。 */
+function tQuantile2(df: number, alpha = 0.05): number {
+  if (df <= 0) return 0;
+  const target = 1 - alpha / 2;
+  let lo = -30;
+  let hi = 30;
+  for (let it = 0; it < 300; it++) {
+    const mid = (lo + hi) / 2;
+    const x = df / (df + mid * mid);
+    const p = 0.5 * betainc(df / 2, 0.5, x);
+    const cdf = mid >= 0 ? 1 - p : p;
+    if (cdf < target) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}

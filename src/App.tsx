@@ -7,20 +7,18 @@ import LinkedBrushingDemo from './components/LinkedBrushingDemo';
 import VegaLinkedView from './components/VegaLinkedView';
 import DataTable from './components/DataTable';
 import MjmpPanel from './components/MjmpPanel';
-import StatsPanel from './components/StatsPanel';
 import GraphBuilder from './components/GraphBuilder';
 import ReportExport from './components/ReportExport';
 import DataImportPanel from './components/DataImportPanel';
 import DataCleanPanel from './components/DataCleanPanel';
-import ProfilerPanel from './components/ProfilerPanel';
+import AnalysisPanel from './components/AnalysisPanel';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / Parquet → DuckDB-Wasm', state: '内核+UI 已实现' },
   { name: '数据清洗', phase: 'Phase 1', desc: '缺失 / 离群 / 重复检测 + 批量处理（Screen data）', state: '内核+UI 已实现' },
   { name: 'Graph Builder', phase: 'Phase 1', desc: '拖拽变量槽位 → Vega-Lite 即时出图', state: '内核+UI 已实现' },
   { name: 'Linked Brushing', phase: 'Phase 1', desc: '全局单一 selection store，跨视图联动', state: '内核已验证' },
-  { name: 'Distribution / Fit Y by X', phase: 'Phase 1', desc: '描述统计、t 检验、ANOVA、卡方', state: '内核+UI 已实现' },
-  { name: 'Profiler（单响应）', phase: 'Phase 1', desc: 'JS 最小二乘二阶拟合 + 滑块看预测响应（含 95% PI）', state: '内核+UI 已实现' },
+  { name: '分析（可配置）', phase: 'Phase 1', desc: 'JMP 风格：选 Y/X + 类型 → 出图 + 摘要（Distribution/Fit/Corr/Box，含回归 R²/F/p + 95% CI）', state: '内核+UI 已实现' },
   { name: '.mjmp 单文件', phase: 'Phase 1', desc: 'ZIP 容器：数据 + 分析规格 + 结果 + 布局', state: '内核+UI 已实现' },
   { name: '导出 HTML 报告', phase: 'Phase 1', desc: '自包含交互式报告，无需装软件查看筛选', state: '内核+UI 已实现' },
   { name: 'DOE 设计向导', phase: 'Phase 2', desc: 'FrF2 / rsm / AlgDesign', state: '依赖已验证' },
@@ -134,9 +132,8 @@ export default function App() {
         <DataTable store={store} />
         <DataImportPanel />
         <DataCleanPanel />
-        <ProfilerPanel />
+        <AnalysisPanel store={store} />
         <GraphBuilder store={store} />
-        <StatsPanel store={store} />
         <MjmpPanel store={store} />
         <ReportExport store={store} />
 

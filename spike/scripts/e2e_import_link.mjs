@@ -2,7 +2,7 @@
 //
 // 数据导入 → 活动表联动 实测（Playwright 驱动浏览器版，同一套 React 代码）。
 // 验证：导入 CSV 后 activeTableStore.set(tableName) 广播 → DataTable / Profiler /
-// StatsPanel 切到新表并显示导入的列 / 行数。
+// AnalysisPanel 切到新表并显示导入的列 / 行数。
 //
 // 运行：node spike/scripts/e2e_import_link.mjs --auto-server
 // 或用 CDP 连桌面窗口：node spike/scripts/e2e_import_link.mjs

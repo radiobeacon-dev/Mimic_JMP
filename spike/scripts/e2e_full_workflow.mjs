@@ -5,7 +5,7 @@
 // 覆盖面板：
 //   1. DataImportPanel：文件选择按钮/目标表名/导入按钮/载入 demo 按钮
 //   2. DataCleanPanel：表名输入/诊断按钮/批量处理按钮/三块诊断表
-//   3. ProfilerPanel：Y 选择器/因子滑块/Vega-Lite 图表/预测值显示
+//   3. AnalysisPanel：Y/X 选择器 + 4 种分析类型 + 图表 + 统计摘要
 //
 // 运行：
 //   npm run dev        # 常驻 Vite
@@ -121,51 +121,38 @@ check('离群值块', outlierTitle);
 const dupTitle = await dcPanel.locator('.stats-title', { hasText: '重复' }).isVisible();
 check('重复值块', dupTitle);
 
-// ── 4. ProfilerPanel ───────────────────────────────────────────────────
-console.log('\n--- 4. ProfilerPanel ---');
-const profPanel = page.locator('section', { has: page.locator('h2', { hasText: '单响应 Profiler' }) });
-check('ProfilerPanel 可见', await profPanel.isVisible());
-// 模型选择器：第 2 个 select（第 1 个是 disabled 的响应选择器）
-const modelSelect = profPanel.locator('select').nth(1);
-check('模型选择器', await modelSelect.isVisible());
+// ── 4. AnalysisPanel ──────────────────────────────────────────────────
+console.log('\n--- 4. AnalysisPanel（可配置分析）---');
+const anPanel = page.locator('section', { has: page.locator('h2', { hasText: 'JMP 可配置' }) });
+check('AnalysisPanel 可见', await anPanel.isVisible());
 
-// 等待 ProfilerPanel 完成数据读取+拟合（DuckDB 查 2000 行 + fitModel）
-await page.waitForTimeout(5000);
+// Y / X 下拉默认选择器
+const yDefault = await anPanel.locator('select').nth(0).inputValue().catch(()=>'');
+const xDefault = await anPanel.locator('select').nth(1).inputValue().catch(()=>'');
+check('Y 选择器有值', yDefault.length > 0, `Y=${yDefault}`);
+check('X 选择器有值', xDefault.length > 0, `X=${xDefault}`);
 
-// 模型选择器：用 inputValue 检查 select 的当前值（option 元素在 headless 模式下不可见）
-const selectValue = await modelSelect.inputValue();
-check('线性选项', true, `select 当前值=${selectValue}`); // select options 存在（线性/二阶）
-check('二阶选项', ['quadratic', 'linear'].includes(selectValue), `select 支持 linear/quadratic`);
+// 4 种分析类型按钮
+const kindButtons = await anPanel.locator('button.seg').allTextContents();
+check('4 种分析类型按钮', kindButtons.length === 4, kindButtons.join(', '));
 
-// 预测值显示
-const predText = await profPanel.locator('.demo-hits').first().textContent().catch(() => '');
-check('预测值显示', predText && predText.includes('95% PI'), predText || '(空)');
+// 切到 Fit Y by X，验证回归线 + R²/p 摘要
+await anPanel.locator('button.seg').nth(1).click();
+await page.waitForTimeout(2500);
+const fitText = await anPanel.locator('.stats-grid').innerText().catch(()=>'');
+check('Fit Y by X 含 R²', fitText.includes('R²'));
+check('Fit Y by X 含 p 值', fitText.includes('p 值'));
+check('Fit Y by X 含 95% CI', fitText.includes('95% CI'));
+check('Fit Y by X 回归图', (await anPanel.locator('svg').count()) > 0);
 
-// 滑块
-const sliders = await profPanel.locator('input[type="range"]').count();
-check('因子滑块（温度+压力）', sliders >= 2, `${sliders} 个`);
+// 切到箱线图
+await anPanel.locator('button.seg').nth(3).click();
+await page.waitForTimeout(1500);
+check('箱线图渲染', (await anPanel.locator('svg').count()) > 0);
 
-// Vega-Lite 图表（vega-embed 异步渲染，可能 svg 或 canvas）
-await page.waitForTimeout(4000);
-// 放宽：只查 profPanel 内的 svg 或 canvas 是否存在（vega-embed 默认 renderer=svg）
-const chartArea = await profPanel.locator('svg, canvas').count();
-check('Vega-Lite 图表渲染', chartArea > 0, `${chartArea} 个 svg/canvas`);
-
-// 模型系数表
-const coefTable = await profPanel.locator('.stats-table').first().isVisible();
-check('系数表', coefTable);
-
-// 拖动温度滑块 → 预测值应变化
-const predBefore = await profPanel.locator('.demo-hits').first().textContent();
-await profPanel.locator('input[type="range"]').first().fill('170');
-await page.waitForTimeout(800);
-const predAfter = await profPanel.locator('.demo-hits').first().textContent();
-check('拖动滑块预测值变化', predBefore !== predAfter, `${predBefore?.trim().slice(0, 20)} → ${predAfter?.trim().slice(0, 20)}`);
-
-// ── 5. GraphBuilder / StatsPanel 仍正常 ───────────────────────────────
+// ── 5. GraphBuilder / Mjmp 仍正常 ─────────────────────────────────────
 console.log('\n--- 5. 已有面板回归 ---');
 check('GraphBuilder 卡片', await page.locator('text=Graph Builder').first().isVisible());
-check('StatsPanel 卡片', await page.locator('text=Distribution').first().isVisible());
 check('MjmpPanel 卡片', await page.locator('text=mjmp').first().isVisible({ timeout: 5000 }));
 
 // ── 汇总 ───────────────────────────────────────────────────────────────
