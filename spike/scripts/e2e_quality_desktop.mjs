@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// 质量工程面板 桌面端（真实 WebView2 窗口）实测：Playwright connectOverCDP 连 9222。
+// 验证 SPC 控制图 SVG / Type-1 Cg/Cgk / Gage R&R 全链路在真实 Tauri WebView2 环境下工作。
+//
+// 前置：窗口已用 tools/start-dev-cdp.cmd 或 tools/dev.ps1 -CDP 启动（CDP 端口 9222）。
+// 运行：node spike/scripts/e2e_quality_desktop.mjs
+import { chromium } from 'playwright-core';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CDP = 'http://127.0.0.1:9222';
+let pass = 0, fail = 0;
+const check = (name, cond, detail = '') => {
+  if (cond) { pass++; console.log(`  ✓ ${name}${detail ? ' — ' + detail : ''}`); }
+  else { fail++; console.log(`  ✗ ${name}${detail ? ' — ' + detail : ''}`); }
+};
+
+console.log('=== 质量工程面板 桌面实测（CDP 9222）===\n');
+
+const browser = await chromium.connectOverCDP(CDP);
+const contexts = browser.contexts();
+const pages = contexts.flatMap((c) => c.pages());
+console.log(`  CDP 连接 OK · ${contexts.length} context · ${pages.length} page`);
+const page = pages.find((p) => p.url().includes('localhost:1420')) ?? pages[0];
+console.log(`  page url: ${page.url()}`);
+
+let shot = 0;
+async function snap(name) {
+  shot++;
+  const path = `spike/results/desktop_${String(shot).padStart(2, '0')}_${name}.png`;
+  mkdirSync(join(ROOT, 'spike', 'results'), { recursive: true });
+  try { await page.screenshot({ path, fullPage: false }); console.log(`  截图 ${path}`); }
+  catch { console.log(`  (截图失败 ${name})`); }
+}
+
+const errors = [];
+page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
+page.on('console', (m) => { if (m.type() === 'error') errors.push(`[console] ${m.text()}`); });
+
+const switchTab = async (tabId) => {
+  await page.locator(`.menu-tab[data-tab="${tabId}"]`).click();
+  await page.waitForTimeout(800);
+};
+const qp = () => page.locator('section', { has: page.locator('h2', { hasText: '质量工程' }) });
+const switchQeSub = async (subId) => {
+  await qp().locator(`button[data-qe-tab="${subId}"]`).click();
+  await page.waitForTimeout(900);
+};
+
+// ── 准备 Type-1 + GRR 测试数据（写入临时 CSV）───────────────────────────
+const tmpDir = join(ROOT, '.workbuddy', 'tmp');
+mkdirSync(tmpDir, { recursive: true });
+
+// Type-1 CSV：30 行重复测量，参考值 10，s≈0.003，偏差≈+0.002
+let type1Csv = 'reading\n';
+let s1 = 123;
+for (let i = 0; i < 30; i++) {
+  s1 = (s1 * 1103515245 + 12345) & 0x7fffffff;
+  const noise = (s1 / 0x7fffffff - 0.5) * 0.01;
+  type1Csv += (10.002 + noise).toFixed(5) + '\n';
+}
+const type1CsvPath = join(tmpDir, 'qe_type1.csv');
+writeFileSync(type1CsvPath, type1Csv);
+
+// Gage R&R CSV：5 零件 × 3 操作者 × 3 重复 = 45 行平衡
+let grrCsv = 'part,operator,value\n';
+const partBase = [10, 20, 30, 40, 50];
+const opOffset = [0, 0.3, -0.3];
+let s2 = 456;
+for (let pi = 0; pi < 5; pi++) {
+  for (let oi = 0; oi < 3; oi++) {
+    for (let rep = 0; rep < 3; rep++) {
+      s2 = (s2 * 1103515245 + 12345) & 0x7fffffff;
+      const noise = (s2 / 0x7fffffff - 0.5) * 0.5;
+      grrCsv += `${pi + 1},${oi + 1},${(partBase[pi] + opOffset[oi] + rep * 0.1 + noise).toFixed(3)}\n`;
+    }
+  }
+}
+const grrCsvPath = join(tmpDir, 'qe_grr.csv');
+writeFileSync(grrCsvPath, grrCsv);
+
+async function importCsv(path, tableName) {
+  await switchTab('data');
+  const di = page.locator('section', { has: page.locator('h2', { hasText: '数据导入' }) });
+  await di.locator('input[type="file"]').setInputFiles(path);
+  await page.waitForTimeout(600);
+  await di.locator('input[placeholder="imported"]').fill(tableName);
+  await di.locator('button', { hasText: '导入到表' }).click();
+  await page.waitForTimeout(4000);
+  return di.locator('.hint.ok').textContent().catch(() => '');
+}
+
+try {
+  // ══ 1. 页面加载 ════════════════════════════════════════════════════
+  console.log('\n--- 1. 页面加载 ---');
+  await page.waitForTimeout(3000);
+  check('标题含 mimic-JMP', (await page.title()).includes('mimic-JMP'), await page.title());
+  // 顶部菜单应有 6 个标签页（含质量）
+  const tabCount = await page.locator('.menu-tab[role="tab"]').count();
+  check('顶部菜单 6 个标签页（含质量）', tabCount === 6, tabCount + ' 个');
+  await snap('01_load');
+
+  // ══ 2. 导入 Type-1 数据 ════════════════════════════════════════════
+  console.log('\n--- 2. 导入 Type-1 数据 ---');
+  const importMsg1 = await importCsv(type1CsvPath, 'qe_type1');
+  check('Type-1 数据导入成功（30 行）', importMsg1.includes('30'), importMsg1 || '(空)');
+  await snap('02_import_type1');
+
+  // ══ 3. 切到质量面板 · SPC 子面板 ═══════════════════════════════════
+  console.log('\n--- 3. SPC 子面板 ---');
+  await switchTab('quality');
+  await page.waitForTimeout(2500);
+  const spcSection = qp();
+  check('质量面板可见', await spcSection.isVisible());
+  const hasSubTabs = await spcSection.locator('button[data-qe-tab="spc"]').isVisible().catch(() => false);
+  check('三个子标签可见', hasSubTabs &&
+    await spcSection.locator('button[data-qe-tab="type1"]').isVisible().catch(() => false) &&
+    await spcSection.locator('button[data-qe-tab="gagerr"]').isVisible().catch(() => false));
+  const svgCount = await spcSection.locator('svg').count().catch(() => 0);
+  check('SPC 控制图 SVG 渲染', svgCount >= 1, 'svg=' + svgCount);
+  await snap('03_spc');
+
+  // ══ 4. Type-1 子面板 ═══════════════════════════════════════════════
+  console.log('\n--- 4. Type-1 子面板 ---');
+  await switchQeSub('type1');
+  await page.waitForTimeout(1500);
+  const type1ColVal = await spcSection.locator('select').first().inputValue().catch(() => '');
+  check('Type-1 测量列已选', type1ColVal.length > 0, 'col=' + type1ColVal);
+  // 填入参考值 + USL + LSL
+  await spcSection.locator('input[placeholder="标准件真值"]').fill('10');
+  await spcSection.locator('input[placeholder="上规格限"]').fill('10.05');
+  await spcSection.locator('input[placeholder="下规格限"]').fill('9.95');
+  await page.waitForTimeout(1500);
+  const type1TableText = await spcSection.locator('table.stats-table').first().textContent().catch(() => '');
+  check('Cg 值出现', type1TableText.includes('Cg'), 'table=' + type1TableText.slice(0, 80));
+  check('Cgk 值出现', type1TableText.includes('Cgk'));
+  check('偏差(bias)行出现', type1TableText.includes('偏差'));
+  check('p 值行出现', type1TableText.includes('p 值'));
+  const cgBadge = await spcSection.locator('.badge').first().textContent().catch(() => '');
+  check('Cg 判定 badge 出现', cgBadge.includes('Cg'), 'badge=' + cgBadge.slice(0, 60));
+  await snap('04_type1');
+
+  // ══ 5. 导入 Gage R&R 数据 + GRR 子面板 ═════════════════════════════
+  console.log('\n--- 5. Gage R&R 子面板 ---');
+  const importMsg2 = await importCsv(grrCsvPath, 'qe_grr');
+  check('GRR 数据导入成功（45 行）', importMsg2.includes('45'), importMsg2 || '(空)');
+  await switchTab('quality');
+  await page.waitForTimeout(1500);
+  await switchQeSub('gagerr');
+  await page.waitForTimeout(1800);
+  const selects = spcSection.locator('select');
+  const nSelects = await selects.count();
+  check('GRR 有 ≥3 个选择器', nSelects >= 3, 'selects=' + nSelects);
+  await selects.nth(0).selectOption('part');
+  await selects.nth(1).selectOption('operator');
+  await selects.nth(2).selectOption('value');
+  await page.waitForTimeout(2000);
+  const grrTableText = await spcSection.locator('table.stats-table').first().textContent().catch(() => '');
+  check('EV 行出现', grrTableText.includes('EV'), 'table=' + grrTableText.slice(0, 120));
+  check('AV 行出现', grrTableText.includes('AV'));
+  check('GRR 行出现', grrTableText.includes('GRR'));
+  check('PV 行出现', grrTableText.includes('PV'));
+  check('TV 行出现', grrTableText.includes('TV'));
+  check('%Contribution 列出现', grrTableText.includes('%Contribution'));
+  const grrBadge = await spcSection.locator('.badge').first().textContent().catch(() => '');
+  check('GRR 判定 badge 出现', grrBadge.includes('GRR') || grrBadge.includes('ndc') || grrBadge.includes('%'),
+    'badge=' + grrBadge.slice(0, 80));
+  await snap('05_gagerr');
+
+  // ══ 6. 方法切换 → 均值极差法 ═══════════════════════════════════════
+  console.log('\n--- 6. 方法切换 ---');
+  await selects.nth(3).selectOption('average-range');
+  await page.waitForTimeout(1500);
+  const grrTableText2 = await spcSection.locator('table.stats-table').first().textContent().catch(() => '');
+  check('均值极差法仍有 GRR 结果', grrTableText2.includes('GRR') && grrTableText2.includes('EV'));
+  await snap('06_grr_avg_range');
+
+} catch (e) {
+  console.error('\n测试异常：', e.message);
+  fail++;
+}
+
+// ══ 7. 运行时错误收集 ════════════════════════════════════════════════
+console.log('\n--- 7. 运行时错误 ---');
+check('无 pageerror / console error', errors.length === 0,
+  errors.length > 0 ? errors.slice(0, 3).join(' | ') : '');
+
+console.log(`\n=== 质量面板桌面实测: ${pass} 通过 / ${fail} 失败 ===`);
+await browser.close();
+if (fail > 0) process.exit(1);
