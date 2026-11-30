@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 质量工程面板 —— SPC 控制图 + 判异规则 + 过程能力 + Type-1 量具研究 + Gage R&R。
+// 质量工程面板 —— SPC 控制图 + 判异规则 + 过程能力 + Type-1 量具研究 + Gage R&R + Kappa 一致性。
 // 对应 DEVELOPMENT_PLAN.md §Phase 2「质量工程」。
 //
-// 四个子面板（子标签页切换）：
-//   · SPC：计量控制图 + 判异规则高亮 + 过程能力（Cp/Cpk/Pp/Ppk）
-//   · 属性图：p / np / c / u（AttributeSubPanel，变 n 阶梯限 + 变限判异）
+// 五个子面板（子标签页切换）：
+//   · SPC：计量控制图 + 判异规则高亮 + 过程能力（Cp/Cpk/Pp/Ppk + 非参数法）
+//   · 属性图：p / np / c / u / p′ / u′（AttributeSubPanel，变 n 阶梯限 + 变限判异）
 //   · Type-1：单件重复测量 Cg/Cgk + 偏差 t 检验 + 置信区间（Bosch/VDA5）
 //   · Gage R&R：零件×操作者×重复交叉分析（AIAG ANOVA / 均值极差法）
+//   · Kappa：属性一致性分析（评价者间 + 内部一致性 + vs 标准）
 //
 // 数据源：activeTableStore（同所有分析面板）。
-// 纯 JS 内核（spcCore.ts / rules.ts / msa.ts），数据不进 WASM（架构原则①）。
+// 纯 JS 内核（spcCore.ts / rules.ts / msa.ts / kappa.ts / capabilityNonParam.ts），
+// 数据不进 WASM（架构原则①）。
 import { useEffect, useMemo, useState } from 'react';
 import { getBrowserDuckDb } from '../lib/duckdbBrowser';
 import { describeTable, materialize, quoteIdent, type ColumnInfo } from '../lib/dataLayer';
@@ -25,11 +27,13 @@ import {
   frozenLimitsLabel, type FrozenLimits,
 } from '../lib/qe/phase';
 import { type1GageStudy, crossedGageRR, type Type1Result, type GageRRResult } from '../lib/qe/msa';
+import { attributeAgreement, kappaGrade, type KappaResult } from '../lib/qe/kappa';
+import { nonParamCapability, type NonParamCapabilityResult } from '../lib/qe/capabilityNonParam';
 import AttributeSubPanel from './AttributeSubPanel';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 type ChartKind = 'i-mr' | 'xbar-r' | 'xbar-s';
-type QeSubTab = 'spc' | 'attr' | 'type1' | 'gagerr';
+type QeSubTab = 'spc' | 'attr' | 'type1' | 'gagerr' | 'kappa';
 type GageRRMethod = 'anova' | 'average-range';
 
 const QE_SUB_TABS: { id: QeSubTab; label: string; hint: string }[] = [
@@ -37,6 +41,7 @@ const QE_SUB_TABS: { id: QeSubTab; label: string; hint: string }[] = [
   { id: 'attr', label: '属性图', hint: 'p · np · c · u' },
   { id: 'type1', label: 'Type-1 量具', hint: 'Cg / Cgk · 偏差检验' },
   { id: 'gagerr', label: 'Gage R&R', hint: 'EV · AV · GRR · ndc' },
+  { id: 'kappa', label: 'Kappa 一致性', hint: '属性一致性 · 评价者间' },
 ];
 
 const VERDICT_LABEL: Record<string, string> = {
@@ -80,8 +85,16 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [grrUsl, setGrrUsl] = useState<string>('');
   const [grrLsl, setGrrLsl] = useState<string>('');
 
+  // ── Kappa 属性一致性参数 ──────────────────────────────────────────
+  const [kapPartCol, setKapPartCol] = useState<string>('');
+  const [kapApprCol, setKapApprCol] = useState<string>('');
+  const [kapJudgeCol, setKapJudgeCol] = useState<string>('');
+  const [kapTrialCol, setKapTrialCol] = useState<string>('');  // 可选：重复试验序号列
+
   // Gage R&R 长格式原始行缓存
   const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
+  // Kappa 长格式原始行缓存
+  const [kapRows, setKapRows] = useState<Record<string, unknown>[]>([]);
 
   useEffect(() => {
     const unsub: ActiveTableListener = (t) => setTable(t);
@@ -125,7 +138,6 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     (async () => {
       try {
         const ddb = await getBrowserDuckDb();
-        // quoteIdent 防特殊符号列名解析错误（空格 / # / / 等字符）
         const res = materialize(await ddb.conn.query(
           `SELECT ${quoteIdent(partCol)} AS part, ${quoteIdent(operatorCol)} AS operator, ${quoteIdent(valueCol)} AS value
            FROM ${quoteIdent(table)} WHERE ${quoteIdent(valueCol)} IS NOT NULL`
@@ -137,6 +149,30 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     })();
     return () => { cancelled = true; };
   }, [subTab, table, partCol, operatorCol, valueCol]);
+
+  // Kappa：拉长格式判定数据（part + appraiser + judgment [+ trial]）
+  useEffect(() => {
+    if (subTab !== 'kappa') return;
+    if (!kapPartCol || !kapApprCol || !kapJudgeCol) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ddb = await getBrowserDuckDb();
+        const trialSel = kapTrialCol
+          ? `, CAST(${quoteIdent(kapTrialCol)} AS INTEGER) AS trial`
+          : ', ROW_NUMBER() OVER (PARTITION BY ' + quoteIdent(kapPartCol) + ', ' + quoteIdent(kapApprCol) + ' ORDER BY ALL) AS trial';
+        const sql = `SELECT ${quoteIdent(kapPartCol)} AS part, ${quoteIdent(kapApprCol)} AS appraiser,
+                    ${quoteIdent(kapJudgeCol)} AS judgment${trialSel}
+                    FROM ${quoteIdent(table)}
+                    WHERE ${quoteIdent(kapJudgeCol)} IS NOT NULL`;
+        const res = materialize(await ddb.conn.query(sql));
+        if (!cancelled) setKapRows(res.rows);
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [subTab, table, kapPartCol, kapApprCol, kapJudgeCol, kapTrialCol]);
 
   // ── 计算结果（memo）────────────────────────────────────────────────
 
@@ -238,19 +274,47 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     if (rawRows.length < 4) return null;
     const gUsl = grrUsl.trim() !== '' ? Number(grrUsl) : undefined;
     const gLsl = grrLsl.trim() !== '' ? Number(grrLsl) : undefined;
-    // 转换为 msa.ts 的 { part, operator, value } 形状
     const msaData = rawRows.map((row) => ({
       part: Number(row.part),
       operator: Number(row.operator),
       value: Number(row.value),
     }));
-    // 过滤非法值
     const clean = msaData.filter(d => Number.isFinite(d.part) && Number.isFinite(d.operator) && Number.isFinite(d.value));
     if (clean.length < 4) return null;
     try {
       return crossedGageRR(clean, { method: grrMethod, usl: gUsl, lsl: gLsl });
     } catch { return null; }
   }, [rawRows, grrMethod, grrUsl, grrLsl]);
+
+  // ── 非正态能力 ─────────────────────────────────────────────────────
+  const [npEnabled, setNpEnabled] = useState<boolean>(false);
+  const npCapResult = useMemo(() => {
+    if (!npEnabled || data.length < 100) return null;
+    const uslV = usl.trim() !== '' ? Number(usl) : undefined;
+    const lslV = lsl.trim() !== '' ? Number(lsl) : undefined;
+    if (uslV === undefined && lslV === undefined) return null;
+    try {
+      const src = frozen ? data.slice(frozen.subgroupSize === 1
+        ? frozen.basisSubgroups
+        : frozen.basisSubgroups * frozen.subgroupSize) : data;
+      if (src.length < 100) return null;
+      return nonParamCapability(src, { usl: uslV, lsl: lslV });
+    } catch { return null; }
+  }, [data, usl, lsl, npEnabled, frozen]);
+
+  // ── Kappa 属性一致性 ──────────────────────────────────────────────
+  const kappaResult = useMemo(() => {
+    if (kapRows.length < 4) return null;
+    try {
+      const judgments = kapRows.map((r) => ({
+        part: r.part as string | number,
+        appraiser: r.appraiser as string | number,
+        trial: Number(r.trial),
+        judgment: r.judgment as string | number,
+      }));
+      return attributeAgreement(judgments);
+    } catch { return null; }
+  }, [kapRows]);
 
   const numCols = cols.filter((c) => NUMERIC.test(c.type));
 
@@ -314,7 +378,17 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
                 <input className="tbl-name" value={lsl} onChange={(e) => setLsl(e.target.value)} placeholder="下规格限" style={{ width: 100 }} />
                 <label className="demo-label">USL</label>
                 <input className="tbl-name" value={usl} onChange={(e) => setUsl(e.target.value)} placeholder="上规格限" style={{ width: 100 }} />
+                <label className="demo-label" style={{ marginLeft: 8 }}>非参数能力</label>
+                <button className={`seg ${npEnabled ? 'active' : ''}`} onClick={() => setNpEnabled(v => !v)} style={{ width: 80 }}>
+                  {npEnabled ? '开' : '关'}
+                </button>
               </div>
+              {npEnabled && (
+                <p className="hint" style={{ marginTop: 2, fontSize: 11 }}>
+                  非参数法：用经验 0.135% / 99.865% 分位代替 ±3σ（不假设正态），
+                  对偏态数据更准确。需 ≥ 100 点（当前 {data.length} 点）。
+                </p>
+              )}
 
               {/* Phase I/II 定限冻结 */}
               <div className="demo-controls">
@@ -345,6 +419,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
 
               {chartResult && <ControlChartView chart={chartResult.chart} rules={chartResult.rules} frozen={frozen !== null} />}
               {capResult && <CapabilityView cap={capResult} />}
+              {npEnabled && npCapResult && <NonParamCapabilityView np={npCapResult} />}
             </>
           )}
 
@@ -423,6 +498,47 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
                 <GageRRView grr={grrResult} />
               ) : (
                 <p className="hint">请选择零件列 + 操作者列 + 测量值列（须完全平衡，每格≥2次重复）。</p>
+              )}
+            </>
+          )}
+
+          {/* ══ Kappa 属性一致性子面板 ══ */}
+          {subTab === 'kappa' && (
+            <>
+              <div className="demo-controls">
+                <label className="demo-label">零件列</label>
+                <select className="tbl-name" value={kapPartCol} onChange={(e) => setKapPartCol(e.target.value)} style={{ width: 110 }}>
+                  <option value="">— 选择 —</option>
+                  {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+                <label className="demo-label">评价者列</label>
+                <select className="tbl-name" value={kapApprCol} onChange={(e) => setKapApprCol(e.target.value)} style={{ width: 110 }}>
+                  <option value="">— 选择 —</option>
+                  {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+                <label className="demo-label">判定列</label>
+                <select className="tbl-name" value={kapJudgeCol} onChange={(e) => setKapJudgeCol(e.target.value)} style={{ width: 110 }}>
+                  <option value="">— 选择 —</option>
+                  {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+                <label className="demo-label">试验序号列</label>
+                <select className="tbl-name" value={kapTrialCol} onChange={(e) => setKapTrialCol(e.target.value)} style={{ width: 110 }}>
+                  <option value="">— 自动 —</option>
+                  {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+              </div>
+              <p className="hint" style={{ marginTop: 4 }}>
+                Kappa 属性一致性分析：每行 = 一个评价者对一个零件的一次判定。
+                需 ≥ 2 评价者 × ≥ 2 零件。试验序号列可选（未选则按数据出现顺序推断）。
+                评价者间 κ ≥ 0.75 很好 · 0.4–0.75 尚可 · &lt; 0.4 差。
+              </p>
+
+              {kappaResult ? (
+                kappaResult.ok
+                  ? <KappaView k={kappaResult} />
+                  : <p className="hint">数据不足：至少需要 2 个评价者 × 2 个零件。</p>
+              ) : (
+                <p className="hint">请选择零件列 + 评价者列 + 判定列。</p>
               )}
             </>
           )}
@@ -681,6 +797,110 @@ function GageRRView({ grr }: { grr: GageRRResult }) {
       <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
         AIAG 判定：GRR %StudyVar ≤ 10% 可接受 · ≤ 30% 有条件接受 · &gt; 30% 不可接受。
         ndc ≥ 5 表示测量系统能分辨至少 5 个不同零件组。
+      </p>
+    </div>
+  );
+}
+
+// ── 非参数能力子视图 ──────────────────────────────────────────────────
+
+function NonParamCapabilityView({ np }: { np: NonParamCapabilityResult }) {
+  const fmt = (v: number | null | undefined) => v == null || !Number.isFinite(v) ? '—' : v.toFixed(4);
+  const skewLabel = np.skewDirection === 'right' ? '右偏' : np.skewDirection === 'left' ? '左偏' : '近似对称';
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
+        非参数过程能力 <span className="note">经验分位数 0.135% / 99.865%</span>
+      </h3>
+      <div className="demo-controls" style={{ marginBottom: 8 }}>
+        <span className={np.skewed ? 'badge warn' : 'badge ok'}>
+          {np.skewed ? `⚠ 检出偏态（${skewLabel}）— 非参数法更合适` : `✓ 近似对称（${skewLabel}）`}
+        </span>
+      </div>
+      <table className="stats-table">
+        <thead><tr><th>指标</th><th>值</th></tr></thead>
+        <tbody>
+          <tr><td>n</td><td>{np.n}</td></tr>
+          <tr><td>中位数 Q(0.5)</td><td>{fmt(np.median)}</td></tr>
+          <tr><td>P0.135%</td><td>{fmt(np.p0135)}</td></tr>
+          <tr><td>P99.865%</td><td>{fmt(np.p99865)}</td></tr>
+          <tr><td>Cp（尾散布）</td><td>{fmt(np.cp)}</td></tr>
+          <tr className="strong"><td>Cpk（非参数）</td><td><strong>{fmt(np.cpk)}</strong></td></tr>
+          <tr><td>Cpu / Cpl</td><td>{fmt(np.cpu)} / {fmt(np.cpl)}</td></tr>
+        </tbody>
+      </table>
+      <p className="hint" style={{ marginTop: 6, fontSize: 11 }}>
+        非参数法用经验分位数定位 0.135% / 99.865% 处的观测（对应正态 ±3σ 的尾部概率），
+        不假设分布形状。数据偏态时比正态 Cp/Cpk 更可靠。
+      </p>
+    </div>
+  );
+}
+
+// ── Kappa 属性一致性子视图 ────────────────────────────────────────────
+
+function KappaView({ k }: { k: KappaResult }) {
+  const fmtPct = (v: number) => Number.isFinite(v) ? v.toFixed(1) + '%' : '—';
+  const fmtK = (v: number | null) => v == null ? '—' : v.toFixed(3);
+  const betweenGrade = kappaGrade(k.between.kappa);
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
+        Kappa 属性一致性分析 <span className="note">AIAG MSA §4</span>
+      </h3>
+      <div className="demo-controls" style={{ marginBottom: 8 }}>
+        <span className={betweenGrade.ok ? 'badge ok' : 'badge warn'}>
+          评价者间 κ={fmtK(k.between.kappa)} — {betweenGrade.label}
+        </span>
+        <span className="demo-label">% 一致 = {fmtPct(k.between.percentAgreement)}</span>
+        <span className="demo-label">零件 {k.nParts} · 评价者 {k.nAppraisers} · 重复 {k.nTrials}</span>
+      </div>
+
+      <table className="stats-table">
+        <thead>
+          <tr><th>评价者</th><th>内部 %一致</th><th>内部 Kappa</th><th>判定</th></tr>
+        </thead>
+        <tbody>
+          {k.within.map((w) => {
+            const g = kappaGrade(w.kappa);
+            return (
+              <tr key={String(w.appraiser)}>
+                <td>{String(w.appraiser)}</td>
+                <td>{fmtPct(w.percentAgreement)}</td>
+                <td>{fmtK(w.kappa)}</td>
+                <td>{w.kappa == null ? '—' : g.label}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      {k.vsStandard && (
+        <>
+          <h4 style={{ margin: '10px 0 4px', color: '#b8c7dc', fontSize: 13 }}>评价者 vs 标准</h4>
+          <table className="stats-table">
+            <thead><tr><th>评价者</th><th>与标准一致 %</th><th>Kappa vs 标准</th><th>判定</th></tr></thead>
+            <tbody>
+              {k.vsStandard.map((v) => {
+                const g = kappaGrade(v.kappa);
+                return (
+                  <tr key={String(v.appraiser)}>
+                    <td>{String(v.appraiser)}</td>
+                    <td>{fmtPct(v.percentAgreement)}</td>
+                    <td>{fmtK(v.kappa)}</td>
+                    <td>{v.kappa == null ? '—' : g.label}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </>
+      )}
+
+      <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
+        判定阈值（Landis &amp; Koch / AIAG）：κ ≥ 0.75 很好 · 0.4–0.75 尚可 · &lt; 0.4 差。
+        内部一致性 = 同一评价者对同一零件重复判定的全同比例；评价者间 = 各评价者对
+        每零件众数判定的 Fleiss Kappa。
       </p>
     </div>
   );

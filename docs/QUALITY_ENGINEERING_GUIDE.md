@@ -1,8 +1,8 @@
 # 质量工程模块开发与测试文档
 
-> **范围**：Phase 2 质量工程主线 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）/ **属性控制图 p·np·c·u** / **Phase I/II 定限冻结**。
-> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）、属性图（内核 + UI + e2e）、Phase I/II 定限冻结（内核 + SPC UI + e2e）。
-> **代码规模**：内核 5 文件（spcCore/rules/msa/attribute/phase）+ UI（QualityPanel + AttributeSubPanel）+ 测试，**零新依赖**。
+> **范围**：Phase 2 质量工程主线 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）/ **属性控制图 p·np·c·u** / **Phase I/II 定限冻结** / **Laney p′/u′ 过散修正** / **Kappa 属性一致性** / **非正态过程能力**。
+> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）、属性图（内核 + UI + e2e）、Phase I/II 定限冻结（内核 + SPC UI + e2e）、Laney p′/u′（内核 + UI + e2e）、Kappa + 非正态能力（内核 + UI）。
+> **代码规模**：内核 7 文件（spcCore/rules/msa/attribute/phase/laney/kappa/capabilityNonParam）+ UI（QualityPanel + AttributeSubPanel）+ 测试，**零新依赖**。
 > 本文档不构成 AIAG / Bosch / VDA 合规认证声明；正式发布前须由计量/质量工程师审阅。
 
 ---
@@ -31,10 +31,12 @@ src/lib/qe/                  # 质量工程内核（纯 JS，可被 Node 类型�
 ├── msa.ts       (553 行)    # Type-1 量具研究 + 交叉 Gage R&R
 ├── attribute.ts (236 行)    # 属性控制图 p / np / c / u
 ├── phase.ts     (300 行)    # Phase I/II 定限冻结（计量 + 属性，含 Laney σ̂_z）
-└── laney.ts     (115 行)    # Laney p′/u′ 过散控制图（σ_z 均值极差法）
+├── laney.ts     (115 行)    # Laney p′/u′ 过散控制图（σ_z 均值极差法）
+├── kappa.ts     (270 行)    # Kappa 属性一致性（Cohen/Fleiss + 评价者间/内部/vs 标准）
+└── capabilityNonParam.ts (120 行) # 非正态过程能力（经验分位数法 Cp/Cpk）
 
 src/components/
-├── QualityPanel.tsx         # 四子标签 UI（SPC / 属性图 / Type-1 / Gage R&R）
+├── QualityPanel.tsx         # 五子标签 UI（SPC / 属性图 / Type-1 / Gage R&R / Kappa）
 └── AttributeSubPanel.tsx    # 属性图子面板（330 行，含阶梯限 SVG + p′/u′）
 
 spike/scripts/
@@ -44,7 +46,9 @@ spike/scripts/
 ├── e2e_attribute.mjs     (228 行)  # 属性图浏览器端到端 33 项（含冻结 + Laney p′）
 ├── test_phase.mjs        (203 行)  # Phase I/II 内核单测 36 项
 ├── e2e_phase.mjs         (203 行)  # 冻结工作流浏览器端到端 21 项
-└── test_laney.mjs        (127 行)  # Laney 内核单测 30 项
+├── test_laney.mjs        (127 行)  # Laney 内核单测 30 项
+├── test_kappa.mjs        (115 行)  # Kappa 内核单测 30 项
+└── test_capability_np.mjs(95 行)   # 非正态能力内核单测 26 项
 ```
 
 三条既有架构原则全部遵守：
@@ -240,14 +244,30 @@ laneyChart(kind: 'p'|'u', counts, sizes?): LaneyResult
 
 ## 4. UI 设计（`QualityPanel.tsx`）
 
-质量面板挂在顶部「质量」标签页下，内部再分四个子标签：
+质量面板挂在顶部「质量」标签页下，内部再分**五个**子标签：
 
 | 子标签 | 交互 | 输出 |
 |---|---|---|
-| **SPC 控制图** | 选列 + 图类型(I-MR/X̄-R/X̄-S) + 子组n + 规则集 + USL/LSL + **定限基期冻结** | SVG 控制图（违规点红色高亮）+ 违规详情表 + 能力指标表；Phase II 模式加「冻结限 · Phase II」徽章 |
+| **SPC 控制图** | 选列 + 图类型(I-MR/X̄-R/X̄-S) + 子组n + 规则集 + USL/LSL + **定限基期冻结** + **非参数能力开关** | SVG 控制图（违规点红色高亮）+ 违规详情表 + 能力指标表（正态法）；开非参数时追加经验分位数 Cp/Cpk 表；Phase II 模式加「冻结限 · Phase II」徽章 |
 | **属性图** | 图类型(p/np/c/u/p′/u′) + 计数列 + 样本量列(c 图无) + 分组聚合 + 规则集 + **定限基期冻结** | SVG 阶梯限控制图 + CL/UCL/LCL 摘要（p 图百分数、变 n 显示区间）+ 违规表 + 近似警告；Phase II 加「冻结限 · Phase II」徽章；p′/u′ 加 σ̂_z 徽章（过散/欠散着色） |
 | **Type-1 量具** | 测量列 + 参考值 + USL + LSL + 分辨率 | Cg/Cgk/偏差/t/95%CI 表 + 三色判定 badge |
 | **Gage R&R** | 零件列 + 操作者列 + 测量值列 + 方法(ANOVA/均值极差) + USL/LSL | EV/AV/GRR/PV/TV 表 + %Contribution/%StudyVar/%Tolerance + ndc + AIAG 判定 |
+| **Kappa 一致性** | 零件列 + 评价者列 + 判定列 + 试验序号列(可选) | 评价者间 κ + %一致 + 每评价者内部 κ/一致% + vs 标准表 + Landis-Koch 判定 |
+
+Kappa 子面板（`QualityPanel.tsx` 内联，2026-11-30）要点：
+- **数据形态**：每行 = 一个评价者对一个零件的一次判定（part/appraiser/judgment [+trial]）。
+  试验序号列可选——未选则 SQL 用 `ROW_NUMBER() OVER (PARTITION BY part, appraiser)` 推断，
+  保证同一评价者对同一零件的重复判定能分组。
+- **内核 `attributeAgreement`**：评价者间用各评价者对每零件的**众数判定**做 Fleiss' Kappa；
+  内部一致性 = 同一评价者重复判定全同比例 + 每零件的重复判定做 Fleiss' Kappa；
+  vs 标准用众数判定对标准做 Cohen's Kappa（需提供标准列）。
+- **判定阈值**（Landis & Koch / AIAG）：κ ≥ 0.75 很好 · 0.4–0.75 尚可 · < 0.4 差。
+
+非参数能力开关（SPC 子面板，2026-11-30）要点：
+- **开关 + 提示**：默认关（正态法）。开时若数据 ≥ 100 点，在能力表下方追加
+  `NonParamCapabilityView`（P0.135% / P99.865% / 中位数 / Cpk 非参数 / 偏态 badge）。
+- **数据形态**：对当前选列的全部个体观测（Phase II 时对后段数据）。
+- **偏态提示**：`|median − mean|/σ > 0.15` 判偏态，badge 提示「非参数法更合适」。
 
 属性图子面板（`AttributeSubPanel.tsx`）要点：
 - **Laney p′/u′（2026-11-30）**：图类型下拉新增 `p′ 图 (Laney)` / `u′ 图 (Laney)`。
@@ -350,7 +370,32 @@ UI 工程要点：
 （`evaluateRulesVariableLimits`）扫描 LCG 种子，按验收条件
 （`!plain.stable && laney.stable && σ̂_z∈[2,4]`）搜索合格夹具后固化为字面量。
 
-### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **33 项** + `e2e_phase.mjs` **21 项**全绿）
+### 5.2d Kappa 内核单测（`test_kappa.mjs`，**30 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① Cohen's Kappa | 经典例子 po=0.8/pe=0.5/**κ=0.6**（`node -e` 独立算）；完全一致→1；全同类别→null（退化）；长度不齐→null |
+| ② Fleiss' Kappa | 3 评分者×8 subject 多类别 **κ=0.234043**（独立算）；完全一致→1；全同类别→抛错（退化）；subject<2 / 评分者数不齐→抛错 |
+| ③ 属性一致性编排 | 2 评价者×4 零件×2 重复；评价者间 %一致=75%、κ>0.4；A 内部 %一致=75%（p3 重复不一致）、B 内部=100%；vs 标准 A=100% / B=75%（p4 误判） |
+| ④ 判定阈值 | κ=0.9 很好 / 0.6 尚可 / 0.2 差 / null 无法判定；0.75、0.4 边界 |
+| ⑤ 错误与退化 | 空数据抛错；单记录 ok=false（不足 2×2）；单记录评价者间 κ 不抛错（尽力而为返回 0） |
+
+**踩坑**：③ 夹具首次 B 在 p4 判「ok/ng」各一次（内部不一致），与断言「B 内部 100%」矛盾——
+调整夹具为 B 两次都判 ok（内部一致但 vs 标准/评价者间不一致），三组统计量自洽。
+
+### 5.2e 非参数能力内核单测（`test_capability_np.mjs`，**26 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① 经验分位数 | Hyndman-Fan type 5：[1..5] 的 Q(0.25)=1.5、Q(0.5)=3、Q(0.75)=4.5、Q(0)=1、Q(1)=5 |
+| ② 指数偏态 150 点 | LCG seed=20261130 生成 `−ln(1−U)/0.5`：p0135/p99865/median/cpu/cpl/cpk/cp 对独立重算值 1e-5 逐位；**检出右偏**（|med−mean|/σ=0.294>0.15） |
+| ③ 对称正态数据 | Box-Muller 200 点 ±3 规格：cpk≈1.0、cpu≈cpl（对称性校验） |
+| ④ 单侧规格 | 仅 USL → cpu=cpk、cpl/cp=null；仅 LSL → cpl=cpk、cpu/cp=null |
+| ⑤ 错误路径 | <100 点 / 99 点抛错；无规格抛错 |
+
+**踩坑**：偏态检测初版用**尾散布作分母**（|med−mean|/(P99.865−P0.135)/2=0.10），指数分布漏判；
+改用**样本标准差**作分母（0.294>0.15）正确检出。n=5 时 Q(0.135%) 被 clamp 到下界（h<1），
+属预期边界，断言改为 `=== 下界`。
 
 Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）：
 
@@ -407,10 +452,12 @@ Type-1 / GRR / 属性图全链路与截图。
 | `npm run test:attribute` | **48/48** |
 | `npm run test:phase` | **36/36** |
 | `npm run test:laney` | **30/30** |
+| `npm run test:kappa` | **30/30** |
+| `npm run test:capnp` | **26/26** |
 | `npm run test:e2e:suite` | **8/8** |
 | `npm run verify:all` | **exit 0**（typecheck + build + Phase 0 + 全部单测 + S5 + 合规） |
 
-e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(33) / `phase`(21)。
+e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(33) / `phase`(21)。Kappa 与非参数能力本轮以内核单测 + typecheck 覆盖，e2e 待后续补段（质量面板五子标签可见性断言需同步）。
 
 ---
 
@@ -438,10 +485,14 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
   （`laney.ts` + 属性面板 p′/u′ + σ̂_z 随冻结合同携带，30 单测 + e2e 第 6 段）。
   ~~Phase I 定限冻结~~ ✅ 已完成：计量与属性图内核 + UI 均已接入（SPC 与属性图
   子面板都有「定限基期 → 冻结 → 解除」工作流）。
+- Kappa 分析目前只读众数判定（多评价者对零件的代表判定），未做逐次判定的 Cohen 细化。
+- 非参数能力要求 ≥ 100 点（与 Minitab 口径一致），少于 100 点抛错（非降级为 null）。
 
 **Phase 2 质量工程后续待做**
 - ~~扩展控制图：p/np/c/u 属性图~~ ✅ 已完成；剩余：I-MR-S、变限计量图、moving range 子组。
-- MSA 扩展：交叉 Gage R&R 增量法、线性度/偏倚研究、属性一致性分析（Kappa）。
+- ~~MSA 扩展：属性一致性分析（Kappa）~~ ✅ 已完成（`kappa.ts` + Kappa 子面板 + 30 单测）。
+- ~~非正态能力指数（非参数分位数法）~~ ✅ 已完成（`capabilityNonParam.ts` + SPC 面板开关 + 26 单测）。
+- MSA 扩展：交叉 Gage R&R 增量法、线性度/偏倚研究。
 - ~~Phase I/II 控制图：从稳定基期定限 → 冻结 → 判后续数据~~ ✅ 已完成（`phase.ts` + SPC UI + 36 单测 + 21 e2e）。
 - 规格限从列元数据自动带出（省去手动填写）。
 - 图形增强：Pareto / 因果(鱼骨)图。
