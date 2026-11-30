@@ -30,19 +30,21 @@ src/lib/qe/                  # 质量工程内核（纯 JS，可被 Node 类型�
 ├── rules.ts     (382 行)    # WE4 + Nelson 8 判异规则引擎（含变限图支持）
 ├── msa.ts       (553 行)    # Type-1 量具研究 + 交叉 Gage R&R
 ├── attribute.ts (236 行)    # 属性控制图 p / np / c / u
-└── phase.ts     (280 行)    # Phase I/II 定限冻结（计量 + 属性）
+├── phase.ts     (300 行)    # Phase I/II 定限冻结（计量 + 属性，含 Laney σ̂_z）
+└── laney.ts     (115 行)    # Laney p′/u′ 过散控制图（σ_z 均值极差法）
 
 src/components/
 ├── QualityPanel.tsx         # 四子标签 UI（SPC / 属性图 / Type-1 / Gage R&R）
-└── AttributeSubPanel.tsx    # 属性图子面板（249 行，含阶梯限 SVG）
+└── AttributeSubPanel.tsx    # 属性图子面板（330 行，含阶梯限 SVG + p′/u′）
 
 spike/scripts/
 ├── test_spc.mjs          (220 行)  # 内核单测 99 项
 ├── test_attribute.mjs    (215 行)  # 属性图内核单测 48 项
 ├── e2e_quality_msa.mjs   (199 行)  # 浏览器端到端 19 项
-├── e2e_attribute.mjs     (169 行)  # 属性图浏览器端到端 23 项（含冻结流程）
+├── e2e_attribute.mjs     (228 行)  # 属性图浏览器端到端 33 项（含冻结 + Laney p′）
 ├── test_phase.mjs        (203 行)  # Phase I/II 内核单测 36 项
-└── e2e_phase.mjs         (203 行)  # 冻结工作流浏览器端到端 21 项
+├── e2e_phase.mjs         (203 行)  # 冻结工作流浏览器端到端 21 项
+└── test_laney.mjs        (127 行)  # Laney 内核单测 30 项
 ```
 
 三条既有架构原则全部遵守：
@@ -193,6 +195,47 @@ p 冻结限不能应用到 c 图）、计量图子组大小必须与基期相同
 UI 层同样遵守：图类型 / 子组大小 / 列变化即自动解除冻结。
 `applyFrozenAttribute` 在 warnings 追加「使用基期冻结控制限（Phase II 模式）…」，用户始终知道限从哪来。
 
+### 3.6 `laney.ts` —— Laney p′ / u′ 图（过度离散修正）
+
+**问题**（Laney 2002, *Improved Control Charts for Attributes*）：常规 p/u 图假设组内只有
+二项 / Poisson 变异（σ 完全由 n 决定）。存在**额外批间变异**时（原料批次波动、多台设备共用
+一张图、超大样本量——即「大样本效应」），实际散布 > 二项散布，常规限**过窄**，图上出现大量
+误报点。Minitab 的同名功能即 Laney P′ / U′ Chart。
+
+**方法（σ_z 均值极差法，与 Minitab 口径一致）**：
+
+```
+1) p̄ = Σcount/Σn（加权）或 ū                        ← 与常规图完全同式，中心线不变
+2) zᵢ = (p̂ᵢ − p̄)/σᵢ，σᵢ = √(p̄(1−p̄)/nᵢ)（u：σᵢ = √(ū/nᵢ)）
+3) σ̂_z = MR̄(z)/d₂(2) = MR̄(z)/1.128               ← 与 I-MR 图用 MR̄/d₂ 估 σ 同构
+4) p′/u′ 限 = 中心线 ± 3·σ̂_z·σᵢ                    ← 常规限按 σ̂_z 逐点放大
+```
+
+判读：σ̂_z ≈ 1 无显著过散（常规图即可）；**> 1.2 过散**（p′ 修正误报）；< 0.8 欠散
+（常见于全检/筛选后批次，限反而收窄，Minitab 同样照算）。
+
+```ts
+laneyChart(kind: 'p'|'u', counts, sizes?): LaneyResult
+// LaneyResult = { sigmaZ: number; overdispersed: boolean; chart: AttributeChartResult }
+```
+
+**核心设计约定**：不新增结果类型——产出仍是 `AttributeChartResult`（限已按 σ̂_z 放大），
+判异管线（`evaluateRulesVariableLimits` 的逐点 z 化）与冻结管线**零改动复用**。σ̂_z 本身随
+`LaneyResult` 带出给 UI 显示徽章。
+
+**与冻结的集成**：`FrozenLimits` 新增 `sigmaZ` 字段，`freezeAttribute(res, sigmaZ = 1)`
+第二参数接收 σ̂_z（普通属性图省略即 1，回归行为不变），`applyFrozenAttribute` 的 p/u 分支
+用 `frozen.sigmaZ` 同样放大 Phase II 的限。**理由**：基期检出的过散程度是抽样方案与过程的
+属性，Phase II 若退回常规限，等于把已确认的过散「忘掉」，误报会重新出现。
+
+**退化守卫**：p̄=0 或 1、ū=0（σᵢ=0 → z 无定义）、k<2、σ̂_z=0（基期 z 全同，如全同计数）
+均抛错；`freezeAttribute` 拒绝 σ̂_z ≤ 0。
+
+> ⚠ **踩坑记录**：UI 侧曾用 `laneyChart(chartKind as 'p'|'u', …)`——但 UI 的图类型是
+> `"p'"`/`"u'"`，**类型断言不改变运行时的值**，内核拿到非法 kind 走了 u 公式，
+> σ̂_z 显示 2.261 = 2.293×√(1−p̄)（正是 u 公式的指纹）。正确做法：断言前先经
+> `baseKind()` 映射出内核合法的 `bk`，并用 `if (bk === 'p' || bk === 'u')` 收窄类型。
+
 ---
 
 ## 4. UI 设计（`QualityPanel.tsx`）
@@ -202,11 +245,16 @@ UI 层同样遵守：图类型 / 子组大小 / 列变化即自动解除冻结�
 | 子标签 | 交互 | 输出 |
 |---|---|---|
 | **SPC 控制图** | 选列 + 图类型(I-MR/X̄-R/X̄-S) + 子组n + 规则集 + USL/LSL + **定限基期冻结** | SVG 控制图（违规点红色高亮）+ 违规详情表 + 能力指标表；Phase II 模式加「冻结限 · Phase II」徽章 |
-| **属性图** | 图类型(p/np/c/u) + 计数列 + 样本量列(c 图无) + 分组聚合 + 规则集 + **定限基期冻结** | SVG 阶梯限控制图 + CL/UCL/LCL 摘要（p 图百分数、变 n 显示区间）+ 违规表 + 近似警告；Phase II 加「冻结限 · Phase II」徽章 |
+| **属性图** | 图类型(p/np/c/u/p′/u′) + 计数列 + 样本量列(c 图无) + 分组聚合 + 规则集 + **定限基期冻结** | SVG 阶梯限控制图 + CL/UCL/LCL 摘要（p 图百分数、变 n 显示区间）+ 违规表 + 近似警告；Phase II 加「冻结限 · Phase II」徽章；p′/u′ 加 σ̂_z 徽章（过散/欠散着色） |
 | **Type-1 量具** | 测量列 + 参考值 + USL + LSL + 分辨率 | Cg/Cgk/偏差/t/95%CI 表 + 三色判定 badge |
 | **Gage R&R** | 零件列 + 操作者列 + 测量值列 + 方法(ANOVA/均值极差) + USL/LSL | EV/AV/GRR/PV/TV 表 + %Contribution/%StudyVar/%Tolerance + ndc + AIAG 判定 |
 
 属性图子面板（`AttributeSubPanel.tsx`）要点：
+- **Laney p′/u′（2026-11-30）**：图类型下拉新增 `p′ 图 (Laney)` / `u′ 图 (Laney)`。
+  UI 图类型是扩展联合类型 `UiKind = AttributeChartKind | "p'" | "u'"`，取数与判异按 `baseKind()`
+  映射回 p/u；图类型收窄为 `bk` 后调用 `laneyChart(bk, …)`。摘要行显示
+  `σ̂_z=2.293 过散` 徽章（>1.2 暖色、其余绿）；冻结路径 `freezeAttribute(lr.chart, lr.sigmaZ)`
+  把 σ̂_z 一并冻结，hint 追加「Laney 图同时冻结 σ̂_z」说明。
 - **Phase I/II 定限冻结（2026-11-30）**：与 SPC 子面板同款「定限基期 → 冻结 → 解除」控件
   （基期单位=子组数）。冻结口径由 `freezeAttribute`/`applyFrozenAttribute` 决定：
   p/u 冻比率（Phase II 每点用冻结 p̄/ū + 实际 nᵢ 重算阶梯限）、np 冻 p̄ 且变 n 抛错、c 冻 c̄。
@@ -284,7 +332,25 @@ UI 工程要点：
 | ⑤ np / c / u | np 恒 `CL=p̄·100`；np 变 n 抛错（脏点在构造后注入，绕过构造函数的第一道防线验证 `apply` 的二道）；c 图 99 缺陷触发 WE1；u 图变区域逐点限 |
 | ⑥ 退化与切分 | 全同数据冻结抛错、c̄=0 应用抛错、`splitBySubgroups`/`splitByCount` 边界、`frozenLimitsLabel` 人读格式 |
 
-### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **23 项** + `e2e_phase.mjs` **21 项**全绿）
+### 5.2c Laney 内核单测（`test_laney.mjs`，**30 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① p′ 数值基准 | counts=[3,7,5,12,2]、n≡100：p̄=0.058 与常规 p 图逐位一致；**σ̂_z=2.1808173662**、UCL=0.2109255319（`node -e` 独立重算到小数 10 位）；LCL 截断 0；过散警告 |
+| ② u′ 数值基准（变区域） | counts=[4,1,6,3]、n=[2,1,3,2]：ū=1.75、σ̂_z=0.6864862806、点 0 UCL=3.6764473471（逐点含 nᵢ）；欠散警告 |
+| ③ **过散对照组** | LCG seed=51 生成 18 子组（批间真实 p 在 [0.005,0.06] 波动 + 批内二项）：σ̂_z=2.293 ∈ [2,4] → **常规 p 图 4 违规失控 vs p′ 图 0 违规完全稳定**；CL 两图一致；逐点 `(UCL−CL)` 比值恰等于 σ̂_z（1e-12） |
+| ④ 纯二项 σ̂_z≈1 | LCG seed=16 生成 binom(400,0.03)×25 → σ̂_z=0.9720 ∈[0.8,1.2]、UCL 与常规图差异 < 0.5×3σ 宽度、「几乎一致」提示 |
+| ⑤ 冻结集成 | `freezeAttribute(chart, σ̂_z)` 记录 σ̂_z；恒 n 时 `frozen.ucl` = 逐点限；Phase II（n→250）限 = 冻结 p̄ ± 3σ̂_z·σ(250) 且 ≠ 自身限；普通图冻结缺省 σ̂_z=1（回归保护） |
+| ⑥ 退化与校验 | p̄=0 / ū=0 / k<2 / 负计数 / σ̂_z≤0 / 全同计数（MR̄=0）全部抛错 |
+
+**踩坑记录**：首跑 26/30，4 项失败仍是**夹具问题**（与 5.2 / 5.2b 同模式）——
+③ 手造的 `[2,9,3,11,…]` 批间波动相对常规限不够极端（σ̂_z 达 2.89 但逐点 WE1 不触发，违规=0
+无法构成对照）；④ 手造 counts 太规则导致 MR̄ 偏小（σ̂_z=0.65 落到欠散分支）。
+解法：写 `.workbuddy/tmp/laney-fixtures.mjs` **直接 import 内核与真实判异函数**
+（`evaluateRulesVariableLimits`）扫描 LCG 种子，按验收条件
+（`!plain.stable && laney.stable && σ̂_z∈[2,4]`）搜索合格夹具后固化为字面量。
+
+### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **33 项** + `e2e_phase.mjs` **21 项**全绿）
 
 Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）：
 
@@ -300,7 +366,7 @@ Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）�
 5. 方法切换 → 均值极差法仍有完整 GRR 结果
 ```
 
-`e2e_attribute.mjs`（23 项）：
+`e2e_attribute.mjs`（33 项）：
 ```
 1. 四子标签全部可见
 2. p 图变 n：导入 20 子组（n=80..400，末组 40/200 超限）
@@ -312,6 +378,11 @@ Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）�
    （p 恶化至 ≈0.08）→ 冻结前 CL=3.77%=全量 p̄ → 冻结基期 20：徽章、子组=10、
    CL=1.65%=基期 p̄（区别于全量）、不受控（5 违规）含 WE1、warnings 透传
    「基期冻结控制限」→ 解除后 CL 变回 3.77% → 基期=29 报「Phase II 子组不足 2 个」
+6. Laney p′ 图（9 项，过散对照）：导入过散数据（同 5.2c③ 夹具，18 子组）
+   → 常规 p 图 badge「不受控（4 违规）」（对照组）→ 切图类型 p′：σ̂_z 徽章=2.293
+   **与 Node 侧 laneyChart 双端一致**、标注「过散」、badge 转「受控」（误报消除）、
+   「过度离散」警告 + 冻结 hint「同时冻结 σ̂_z」→ 冻结基期 12：Phase II 徽章、子组=6、
+   σ̂_z 徽章=2.601（基期 12 点单独估计，区别全量 2.293，证明随冻结合同携带）
 ```
 
 `e2e_phase.mjs`（21 项）：
@@ -335,10 +406,11 @@ Type-1 / GRR / 属性图全链路与截图。
 | `npm run test:spc` | **99/99** |
 | `npm run test:attribute` | **48/48** |
 | `npm run test:phase` | **36/36** |
+| `npm run test:laney` | **30/30** |
 | `npm run test:e2e:suite` | **8/8** |
 | `npm run verify:all` | **exit 0**（typecheck + build + Phase 0 + 全部单测 + S5 + 合规） |
 
-e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(23) / `phase`(21)。
+e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(33) / `phase`(21)。
 
 ---
 
@@ -350,6 +422,9 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
   的「三个子标签可见」断言同步改为「四个子标签可见」。
 - `rules.ts` 重构为共用 `evaluateZ()`——定限图 API（`evaluateRules`）行为不变，
   99 项 SPC 回归全绿确认无破坏。
+- Laney UI 接入首版把 UI 的 `"p'"` 直接 `as 'p'|'u'` 传给 `laneyChart`——断言不改运行时值，
+  内核落入 u 公式分支（σ̂_z 显示 2.261 = 正确值 2.293×√(1−p̄)）。改为 `baseKind()` 映射 +
+  类型收窄后修复；e2e 第 6 段的「σ̂_z 与内核双端一致」断言正是为此回归而设。
 
 ---
 
@@ -359,7 +434,8 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
 - 计量控制图仅支持**等子组**（变限 X̄-R/S 图暂不支持；属性图已支持变 n）。
 - Gage R&R 仅支持**平衡**数据（每零件×操作者相同重复次数），不平衡数据抛错。
 - Type-1 / Gage R&R 的 %Tolerance 需手动填 USL/LSL（未从列元数据自动带出）。
-- 属性图未做 laney u′/p′ 图（过散数据）、P 图精确限（Binomial limit）。
+- 属性图未做 P 图精确限（Binomial limit）。~~laney u′/p′ 图（过散数据）~~ ✅ 已完成
+  （`laney.ts` + 属性面板 p′/u′ + σ̂_z 随冻结合同携带，30 单测 + e2e 第 6 段）。
   ~~Phase I 定限冻结~~ ✅ 已完成：计量与属性图内核 + UI 均已接入（SPC 与属性图
   子面板都有「定限基期 → 冻结 → 解除」工作流）。
 

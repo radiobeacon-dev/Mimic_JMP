@@ -54,6 +54,11 @@ export interface FrozenLimits {
   nbar: number | null;
   /** p̄（p/np）或 ū（u）；计量图与 c 图为 null */
   rate: number | null;
+  /**
+   * Laney σ̂_z 系数（普通 p/np/c 图与计量图为 1）。Phase II 应用时限同样按
+   * σ̂_z 放大——否则基期检出的过散在监控段丢失，重蹈常规 p 图误报。
+   */
+  sigmaZ: number;
   dispersion: FrozenDispersionLimits | null;
   /** 基期子组数 */
   basisSubgroups: number;
@@ -81,6 +86,7 @@ export function freezeVariables(chart: ControlChart): FrozenLimits {
     subgroupSize: chart.subgroupSize,
     nbar: null,
     rate: null,
+    sigmaZ: 1,
     dispersion: chart.dispersion
       ? {
           centerLine: chart.dispersion.centerLine,
@@ -94,20 +100,27 @@ export function freezeVariables(chart: ControlChart): FrozenLimits {
   };
 }
 
-/** 从属性控制图冻结控制限（连同比率 p̄ / ū 或 c̄）。 */
-export function freezeAttribute(res: AttributeChartResult): FrozenLimits {
+/**
+ * 从属性控制图冻结控制限（连同比率 p̄ / ū 或 c̄）。
+ * @param sigmaZ Laney σ̂_z 系数（普通 p/np/c 图省略即 1；Laney p′/u′ 图传入
+ *               laneyChart().sigmaZ——冻结的是「过散修正后」的限，Phase II
+ *               应用时限同样按 σ̂_z 放大，否则基期检出的过散在监控段丢失）。
+ */
+export function freezeAttribute(res: AttributeChartResult, sigmaZ = 1): FrozenLimits {
+  if (!(sigmaZ > 0)) throw new Error(`σ̂_z 必须为正数，got ${sigmaZ}`);
   if (res.points.length < 2) throw new Error('基期属性图至少需要 2 个子组');
   // 比率：p̄ = CL（p 图）；np 图 CL=np̄ → p̄ = np̄/n̄；u 图 CL=ū；c 图无比率
   let rate: number | null = null;
   if (res.kind === 'p') rate = res.centerLine;
   else if (res.kind === 'np') rate = res.nbar > 0 ? res.centerLine / res.nbar : null;
   else if (res.kind === 'u') rate = res.centerLine;
-  // 参考限按基期 n̄ 计算（变 n 时仅展示用；监控阶段逐点重算）
+  // 参考限按基期 n̄ 计算（变 n 时仅展示用；监控阶段逐点重算）。
+  // Laney 图的参考限同样按 σ̂_z 放大，与基期实画的限一致。
   const nbar = res.nbar;
   let uclRef: number;
-  if (res.kind === 'p') uclRef = rate != null ? rate + 3 * Math.sqrt(Math.max(0, (rate * (1 - rate)) / nbar)) : 0;
-  else if (res.kind === 'np') uclRef = rate != null ? rate * nbar + 3 * Math.sqrt(Math.max(0, rate * (1 - rate) * nbar)) : 0;
-  else if (res.kind === 'u') uclRef = res.centerLine + 3 * Math.sqrt(Math.max(0, res.centerLine / nbar));
+  if (res.kind === 'p') uclRef = rate != null ? rate + 3 * sigmaZ * Math.sqrt(Math.max(0, (rate * (1 - rate)) / nbar)) : 0;
+  else if (res.kind === 'np') uclRef = rate != null ? rate * nbar + 3 * sigmaZ * Math.sqrt(Math.max(0, rate * (1 - rate) * nbar)) : 0;
+  else if (res.kind === 'u') uclRef = res.centerLine + 3 * sigmaZ * Math.sqrt(Math.max(0, res.centerLine / nbar));
   else uclRef = res.centerLine + 3 * Math.sqrt(Math.max(0, res.centerLine)); // c 图定限
   return {
     kind: res.kind,
@@ -115,11 +128,12 @@ export function freezeAttribute(res: AttributeChartResult): FrozenLimits {
     centerLine: res.centerLine,
     ucl: uclRef,
     lcl: 0,
-    sigmaPoint: uclRef - res.centerLine, // n̄ 参考值；变 n 监控逐点重算
+    sigmaPoint: (uclRef - res.centerLine), // n̄ 参考值；变 n 监控逐点重算
     sigmaWithin: null,
     subgroupSize: 1,
     nbar,
     rate,
+    sigmaZ,
     dispersion: null,
     basisSubgroups: res.points.length,
     frozenAt: Date.now(),
@@ -181,6 +195,8 @@ export function applyFrozenAttribute(res: AttributeChartResult, frozen: FrozenLi
   if (res.kind === 'p' || res.kind === 'u') {
     const rate = frozen.rate;
     if (rate == null || !(rate > 0)) throw new Error('冻结比率缺失或为 0，无法计算 Phase II 控制限');
+    // Laney p′/u′ 冻结的限含 σ̂_z 放大系数，Phase II 同样乘回（普通 p/u 图 =1）
+    const sz = frozen.sigmaZ > 0 ? frozen.sigmaZ : 1;
     points = res.points.map((pt) => {
       // p: σᵢ=√(p̄(1−p̄)/nᵢ)；u: σᵢ=√(ū/nᵢ)
       const sigma =
@@ -190,8 +206,8 @@ export function applyFrozenAttribute(res: AttributeChartResult, frozen: FrozenLi
       return {
         ...pt,
         centerLine: rate,
-        ucl: rate + 3 * sigma,
-        lcl: Math.max(0, rate - 3 * sigma),
+        ucl: rate + 3 * sz * sigma,
+        lcl: Math.max(0, rate - 3 * sz * sigma),
       };
     });
     if (res.kind === 'p') {

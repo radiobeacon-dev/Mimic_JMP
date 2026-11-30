@@ -11,9 +11,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { getBrowserDuckDb } from '../lib/duckdbBrowser';
 import { materialize, quoteIdent, type ColumnInfo } from '../lib/dataLayer';
 import {
-  attributeChart, attributeChartLabel, attributeCountLabel,
+  attributeChart, attributeCountLabel,
   type AttributeChartKind, type AttributeChartResult,
 } from '../lib/qe/attribute';
+import { laneyChart } from '../lib/qe/laney';
 import {
   freezeAttribute, applyFrozenAttribute, frozenLimitsLabel, type FrozenLimits,
 } from '../lib/qe/phase';
@@ -21,11 +22,17 @@ import { evaluateRulesVariableLimits, type RuleEvaluation, type RuleSet } from '
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 
-const KINDS: { id: AttributeChartKind; label: string; needN: boolean; desc: string }[] = [
+// UI 图类型 = 四种常规属性图 + Laney p′/u′（过散修正）。
+// p′/u′ 底层仍按 'p'/'u' 取数与判异，仅控制限经 laneyChart 按 σ̂_z 放大。
+type UiKind = AttributeChartKind | "p'" | "u'";
+
+const KINDS: { id: UiKind; label: string; needN: boolean; desc: string }[] = [
   { id: 'p', label: 'p 图', needN: true, desc: '不合格品率 · 支持变样本量' },
   { id: 'np', label: 'np 图', needN: true, desc: '不合格品数 · 要求 n 恒定' },
   { id: 'c', label: 'c 图', needN: false, desc: '缺陷数 · 检验区域恒定' },
   { id: 'u', label: 'u 图', needN: true, desc: '单位缺陷数 · 支持变区域' },
+  { id: "p'", label: "p′ 图 (Laney)", needN: true, desc: '不合格品率 · 过度离散修正——控制限按 σ̂_z 逐点放大，消除批间变异导致的误报' },
+  { id: "u'", label: "u′ 图 (Laney)", needN: true, desc: '单位缺陷数 · 过度离散修正——大样本/批间波动下常规 u 图限过窄时使用' },
 ];
 
 interface AttrRow {
@@ -33,8 +40,23 @@ interface AttrRow {
   n: number;
 }
 
+/** UI 图类型 → 内核图类型（p′→p、u′→u） */
+function baseKind(kind: UiKind): AttributeChartKind {
+  return kind === "p'" ? 'p' : kind === "u'" ? 'u' : kind;
+}
+/** 是否 Laney 图（仅 p/u 有 Laney 变体） */
+function isLaney(kind: UiKind): boolean {
+  return kind === "p'" || kind === "u'";
+}
+/** 图名称（UI 显示用，含引号变体） */
+function chartTitle(kind: UiKind): string {
+  if (kind === "p'") return "p′ 图（Laney）";
+  if (kind === "u'") return "u′ 图（Laney）";
+  return kind + ' 图';
+}
+
 export default function AttributeSubPanel({ table, cols }: { table: string; cols: ColumnInfo[] }) {
-  const [chartKind, setChartKind] = useState<AttributeChartKind>('p');
+  const [chartKind, setChartKind] = useState<UiKind>('p');
   const [countCol, setCountCol] = useState<string>('');
   const [nCol, setNCol] = useState<string>('');
   const [groupCol, setGroupCol] = useState<string>('');
@@ -90,33 +112,41 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
     return () => { cancelled = true; };
   }, [table, countCol, nCol, groupCol, chartKind]);
 
+  const bk = baseKind(chartKind);
+  const laney = isLaney(chartKind);
+
   const result = useMemo(() => {
     if (rows.length < 2) return null;
     try {
       if (frozen) {
-        // Phase II：仅后段画点，限用基期冻结值（p/u 逐点用冻结比率 + 实际 nᵢ 重算阶梯限）
+        // Phase II：仅后段画点，限用基期冻结值（含 σ̂_z 系数）
+        // p/u 逐点用冻结比率 + 实际 nᵢ（×σ̂_z）重算阶梯限
         const cut = frozen.basisSubgroups;
         if (rows.length - cut < 2) return null;
         const p2 = rows.slice(cut);
         const p2Chart = attributeChart(
-          chartKind,
+          bk,
           p2.map((r) => Math.round(r.cnt)),
-          chartKind === 'c' ? undefined : p2.map((r) => Math.round(r.n)),
+          bk === 'c' ? undefined : p2.map((r) => Math.round(r.n)),
         );
         const chart = applyFrozenAttribute(p2Chart, frozen);
-        return { chart, rules: evaluateRulesVariableLimits(chart.points, ruleSet) };
+        return { chart, sigmaZ: frozen.sigmaZ, rules: evaluateRulesVariableLimits(chart.points, ruleSet) };
       }
       const counts = rows.map((r) => Math.round(r.cnt));
       const sizes = rows.map((r) => Math.round(r.n));
-      const chart = attributeChart(
-        chartKind,
-        counts,
-        chartKind === 'c' ? undefined : sizes,
-      );
+      if (laney) {
+        // p′/u′：attributeChart 打底 + σ̂_z 逐点放大限（内核 laneyChart）。
+        // 注意传 bk（'p'/'u'），不是 chartKind——"p'" 运行时不是内核合法 kind
+        if (bk === 'p' || bk === 'u') {
+          const lr = laneyChart(bk, counts, sizes);
+          return { chart: lr.chart, sigmaZ: lr.sigmaZ, rules: evaluateRulesVariableLimits(lr.chart.points, ruleSet) };
+        }
+      }
+      const chart = attributeChart(bk, counts, bk === 'c' ? undefined : sizes);
       const rules = evaluateRulesVariableLimits(chart.points, ruleSet);
-      return { chart, rules };
+      return { chart, sigmaZ: 1, rules };
     } catch { return null; }
-  }, [rows, chartKind, ruleSet, frozen]);
+  }, [rows, chartKind, bk, laney, ruleSet, frozen]);
 
   // 冻结限是「合同」：图类型 / 取数列 / 表变了即抽样方案变了，自动解除冻结
   useEffect(() => {
@@ -134,11 +164,15 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
       if (!Number.isFinite(basis) || basis < 2) { setFreezeMsg('基期至少 2 个子组'); return; }
       if (rows.length - basis < 2) { setFreezeMsg('Phase II 子组不足 2 个'); return; }
       const base = rows.slice(0, basis);
-      const baseChart = attributeChart(
-        chartKind,
-        base.map((r) => Math.round(r.cnt)),
-        chartKind === 'c' ? undefined : base.map((r) => Math.round(r.n)),
-      );
+      const counts = base.map((r) => Math.round(r.cnt));
+      const sizes = base.map((r) => Math.round(r.n));
+      if ((bk === 'p' || bk === 'u') && laney) {
+        // p′/u′ 冻结「过散修正后」的限：σ̂_z 随冻结合同携带到 Phase II
+        const lr = laneyChart(bk, counts, sizes);
+        setFrozen(freezeAttribute(lr.chart, lr.sigmaZ));
+        return;
+      }
+      const baseChart = attributeChart(bk, counts, bk === 'c' ? undefined : sizes);
       setFrozen(freezeAttribute(baseChart));
     } catch (e) { setFreezeMsg(String(e instanceof Error ? e.message : e)); }
   };
@@ -147,10 +181,10 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
     <>
       <div className="demo-controls">
         <label className="demo-label">图类型</label>
-        <select className="tbl-name" value={chartKind} onChange={(e) => setChartKind(e.target.value as AttributeChartKind)} style={{ width: 90 }}>
+        <select className="tbl-name" value={chartKind} onChange={(e) => setChartKind(e.target.value as UiKind)} style={{ width: 110 }}>
           {KINDS.map((k) => (<option key={k.id} value={k.id}>{k.label}</option>))}
         </select>
-        <label className="demo-label">{attributeCountLabel(chartKind)}列</label>
+        <label className="demo-label">{attributeCountLabel(bk)}列</label>
         <select className="tbl-name" value={countCol} onChange={(e) => setCountCol(e.target.value)} style={{ width: 120 }}>
           {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
         </select>
@@ -176,7 +210,7 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
         </select>
       </div>
       <p className="hint" style={{ marginTop: 4 }}>
-        {attributeChartLabel(chartKind)} —— {kindMeta.desc}。
+        {chartTitle(chartKind)} —— {kindMeta.desc}。
         {kindMeta.needN
           ? '每行 = 一个子组时选「计数列 + 样本量列」；开了分组聚合则按分组列 GROUP BY（计数与样本量分别求和）。'
           : '每行 = 一个恒定检验区域的缺陷计数；区域大小会变请改用 u 图。'}
@@ -207,13 +241,18 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
         {frozen
           ? `Phase II 模式：仅监控第 ${frozen.basisSubgroups + 1} 个子组起的数据，控制限固定为基期值（不随新数据重算）。`
           : `Phase I：以前 ${Math.max(0, maxBasisSubgroups)} 个子组内取基期建立并冻结控制限。` +
-            'p/u 图冻结的是比率（Phase II 逐点用冻结比率 + 实际 nᵢ 重算阶梯限）；np 要求后续 n 与基期一致。图类型或取数列改变会自动解除冻结。'}
+            'p/u 图冻结的是比率（Phase II 逐点用冻结比率 + 实际 nᵢ 重算阶梯限）；np 要求后续 n 与基期一致。' +
+            (laney ? "Laney 图同时冻结 σ̂_z（Phase II 的限继续按基期检出的过散程度放大）。" : '') +
+            '图类型或取数列改变会自动解除冻结。'}
       </p>
 
       {error && <p className="error">属性图查询错误：{error}</p>}
 
       {result ? (
-        <AttributeChartView chart={result.chart} rules={result.rules} frozen={frozen !== null} />
+        <AttributeChartView
+          chart={result.chart} rules={result.rules}
+          frozen={frozen !== null} laneySigmaZ={laney ? result.sigmaZ : null}
+        />
       ) : (
         !error && <p className="hint">数据不足：至少 2 个子组（选择计数列{kindMeta.needN ? '与样本量列' : ''}）。</p>
       )}
@@ -223,7 +262,13 @@ export default function AttributeSubPanel({ table, cols }: { table: string; cols
 
 // ── 属性图 SVG：CL 水平线 + 阶梯形逐点控制限 + 违规高亮 ────────────────
 
-function AttributeChartView({ chart, rules, frozen = false }: { chart: AttributeChartResult; rules: RuleEvaluation; frozen?: boolean }) {
+function AttributeChartView({ chart, rules, frozen = false, laneySigmaZ = null }: {
+  chart: AttributeChartResult;
+  rules: RuleEvaluation;
+  frozen?: boolean;
+  /** Laney p′/u′ 图的 σ̂_z（普通图为 null） */
+  laneySigmaZ?: number | null;
+}) {
   const flagged = new Set(rules.flaggedIndices);
   const k = chart.points.length;
   const W = 680, H = 200, PAD_L = 60, PAD_R = 20, PAD_T = 20, PAD_B = 30;
@@ -269,6 +314,13 @@ function AttributeChartView({ chart, rules, frozen = false }: { chart: Attribute
       <div className="demo-controls" style={{ marginTop: 12 }}>
         <span className={verdictCls}>{verdictLabel}</span>
         {frozen && <span className="badge" style={{ background: '#2b3b55', color: '#9fc3ee' }}>冻结限 · Phase II</span>}
+        {laneySigmaZ != null && (
+          <span className="badge" style={laneySigmaZ > 1.2
+            ? { background: '#4d3323', color: '#f0b98a' }
+            : { background: '#234033', color: '#9fd9bb' }}>
+            σ̂_z={laneySigmaZ.toFixed(3)}{laneySigmaZ > 1.2 ? ' 过散' : laneySigmaZ < 0.8 ? ' 欠散' : ''}
+          </span>
+        )}
         <span className="demo-label">CL={fmt(chart.centerLine)}</span>
         <span className="demo-label">UCL={uclRange}</span>
         <span className="demo-label">LCL={lclRange}</span>

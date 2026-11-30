@@ -2,7 +2,8 @@
 //
 // 属性控制图 e2e —— 真实浏览器（Playwright）驱动质量面板「属性图」子标签：
 //   p 图（变样本量 → 阶梯限 + 加权 p̄）· c 图（缺陷数）· 超限点违规高亮 ·
-//   Phase I/II 定限冻结（基期冻结 → CL=基期 p̄ → 恶化被抓 → 解除还原）。
+//   Phase I/II 定限冻结（基期冻结 → CL=基期 p̄ → 恶化被抓 → 解除还原）·
+//   Laney p′ 图（过散数据：常规 p 误报 vs p′ 受控 + σ̂_z 徽章 + 冻结携带 σ̂_z）。
 // 数据：CSV 经 DataImportPanel 导入（每行 = 一个子组：batch/n/count）。
 // 运行：node spike/scripts/e2e_attribute.mjs --auto-server
 import { chromium } from 'playwright-core';
@@ -10,6 +11,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { laneyChart } from '../../src/lib/qe/laney.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const AUTO_SERVER = process.argv.includes('--auto-server');
@@ -241,6 +243,61 @@ try {
   const fzErr = await qp().locator('p.error').filter({ hasText: 'Phase II 子组不足' }).first().textContent().catch(() => '');
   check('基期=29 报「Phase II 子组不足 2 个」',
     /Phase II 子组不足/.test(fzErr || ''), 'msg=' + fzErr);
+
+  // ══ 6. Laney p′ 图：过散数据（常规 p 误报 vs p′ 受控）══
+  console.log("\n--- 6. Laney p′ 图（过散对照）---");
+  {
+    // 批间真实不良率在 [0.005,0.06] 大幅波动 + 批内二项抽样（LCG seed=51，
+    // 经 .workbuddy/tmp/laney-fixtures.mjs 确认真实判异：常规 p 违规 4、p′ 违规 0）
+    const OD_COUNTS = [0, 0, 10, 0, 9, 1, 7, 1, 8, 10, 2, 10, 6, 3, 3, 3, 12, 4];
+    const OD_NS = [141, 141, 163, 116, 164, 293, 136, 128, 214, 270, 159, 259, 158, 195, 160, 140, 135, 212];
+    // 内核独立算 σ̂_z（Node 侧与浏览器同一份 laney.ts，构成双端一致性校验）
+    const odSigmaZ = laneyChart('p', OD_COUNTS, OD_NS).sigmaZ;
+    // 冻结只取基期 12 子组 → σ̂_z 由基期单独估计（不同于全量值）
+    const baseSigmaZ = laneyChart('p', OD_COUNTS.slice(0, 12), OD_NS.slice(0, 12)).sigmaZ;
+    let csv = 'batch,n,defects\n';
+    for (let i = 0; i < OD_COUNTS.length; i++) csv += `${i + 1},${OD_NS[i]},${OD_COUNTS[i]}\n`;
+    writeFileSync(join(ROOT, '.workbuddy', 'tmp', 'attr_od.csv'), csv);
+
+    await importCsv(join(ROOT, '.workbuddy', 'tmp', 'attr_od.csv'), 'attr_od');
+    await switchTab('quality');
+    await switchQeSub('attr');
+    await page.waitForTimeout(1500);
+    // 切表重置 → 默认图类型 p：显式设 计数=defects、样本量=n
+    await qp().locator('select').nth(1).selectOption('defects');
+    await page.waitForTimeout(600);
+    await qp().locator('select').nth(2).selectOption('n');
+    await page.waitForTimeout(1500);
+    const plainVerdict = await qp().locator('.badge.warn, .badge.ok').filter({ hasText: '受控' }).first().textContent().catch(() => '');
+    check('常规 p 图：过散数据失控（对照组）', /不受控/.test(plainVerdict || ''), 'badge=' + plainVerdict);
+
+    // 切 p′ 图（图类型下拉 = 第 0 个选择器）
+    await qp().locator('select').nth(0).selectOption("p'");
+    await page.waitForTimeout(1500);
+    const badges = (await qp().locator('.badge').allTextContents()).join('|');
+    const szDisp = (badges.match(/σ̂_z=(\d+\.\d+)/) || [])[1];
+    check("p′ 图显示 σ̂_z 徽章", szDisp != null, badges.slice(0, 180));
+    check('σ̂_z 值与内核一致', szDisp != null && Math.abs(Number(szDisp) - odSigmaZ) < 0.0011,
+      `显示=${szDisp} 内核=${odSigmaZ.toFixed(4)}`);
+    check("σ̂_z 徽章标注「过散」", /过散/.test(badges), badges.slice(0, 180));
+    const laneyVerdict = await qp().locator('.badge.warn, .badge.ok').filter({ hasText: '受控' }).first().textContent().catch(() => '');
+    check("p′ 图：误报全部消除（受控）", /受控/.test(laneyVerdict || '') && !/不受控/.test(laneyVerdict || ''), 'badge=' + laneyVerdict);
+    check('「过度离散」警告出现', (await qp().locator('p.hint').filter({ hasText: '过度离散' }).count()) >= 1);
+    check('冻结 hint 含「同时冻结 σ̂_z」说明', (await qp().locator('p.hint').filter({ hasText: '同时冻结 σ̂_z' }).count()) >= 1);
+
+    // 冻结携带 σ̂_z：基期 12 → Phase II 6，冻结限仍按基期 σ̂_z 放大
+    await qp().locator('input[placeholder="基期子组数"]').fill('12');
+    await qp().locator('button', { hasText: '冻结控制限（Phase II）' }).click();
+    await page.waitForTimeout(1200);
+    check('p′ 冻结后徽章出现', (await qp().locator('text=冻结限 · Phase II').count()) >= 1);
+    const fzBadges = (await qp().locator('.badge').allTextContents()).join('|');
+    const fzSz = (fzBadges.match(/σ̂_z=(\d+\.\d+)/) || [])[1];
+    const fzLabels = (await qp().locator('.demo-label').allTextContents()).join('|');
+    check('p′ 冻结后仅监控后段（子组=6）', /子组=6/.test(fzLabels), fzLabels.slice(0, 140));
+    // 冻结模式的 σ̂_z 徽章 = 基期 12 点单独估计值（frozen.sigmaZ 随合同携带）
+    check('p′ Phase II σ̂_z 徽章 = 基期估计值', fzSz != null && Math.abs(Number(fzSz) - baseSigmaZ) < 0.0011,
+      `显示=${fzSz} 基期=${baseSigmaZ.toFixed(4)}（全量=${odSigmaZ.toFixed(4)}）`);
+  }
 } catch (e) {
   console.error('\n测试异常：', e.message);
   fail++;
