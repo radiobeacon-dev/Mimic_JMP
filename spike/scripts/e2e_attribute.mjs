@@ -99,18 +99,18 @@ async function importCsv(path, tableName) {
 }
 
 try {
-  // ══ 1. 四个子标签 ══
+  // ══ 1. 七个子标签 ══
   console.log('\n--- 1. 属性图子标签存在 ---');
   await page.waitForTimeout(2500);
   await importCsv(join(ROOT, '.workbuddy', 'tmp', 'attr_p.csv'), 'attr_p');
   await switchTab('quality');
   await page.waitForTimeout(1500);
-  const subTabs = ['spc', 'attr', 'type1', 'gagerr'];
+  const subTabs = ['spc', 'attr', 'type1', 'gagerr', 'kappa', 'pareto', 'fishbone'];
   let visible = 0;
   for (const t of subTabs) {
     if (await qp().locator(`button[data-qe-tab="${t}"]`).isVisible().catch(() => false)) visible++;
   }
-  check('四个子标签全部可见', visible === 4, 'visible=' + visible);
+  check('七个子标签全部可见', visible === 7, 'visible=' + visible);
 
   // ══ 2. p 图（变 n）══
   console.log('\n--- 2. p 图：变样本量阶梯限 ---');

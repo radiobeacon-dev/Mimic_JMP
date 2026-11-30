@@ -1,8 +1,8 @@
 # 质量工程模块开发与测试文档
 
-> **范围**：Phase 2 质量工程主线 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）/ **属性控制图 p·np·c·u** / **Phase I/II 定限冻结** / **Laney p′/u′ 过散修正** / **Kappa 属性一致性** / **非正态过程能力**。
-> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）、属性图（内核 + UI + e2e）、Phase I/II 定限冻结（内核 + SPC UI + e2e）、Laney p′/u′（内核 + UI + e2e）、Kappa + 非正态能力（内核 + UI）。
-> **代码规模**：内核 7 文件（spcCore/rules/msa/attribute/phase/laney/kappa/capabilityNonParam）+ UI（QualityPanel + AttributeSubPanel）+ 测试，**零新依赖**。
+> **范围**：Phase 2 质量工程主线 —— SPC 控制图 / 判异规则 / 过程能力 / MSA（Type-1 量具研究 + 交叉 Gage R&R）/ **属性控制图 p·np·c·u** / **Phase I/II 定限冻结** / **Laney p′/u′ 过散修正** / **Kappa 属性一致性** / **非正态过程能力** / **Pareto 图** / **因果(鱼骨)图**。
+> **提交**：`13904c9`（内核 + SPC UI）、`407f7d9`（MSA UI 面板）、属性图（内核 + UI + e2e）、Phase I/II 定限冻结（内核 + SPC UI + e2e）、Laney p′/u′（内核 + UI + e2e）、Kappa + 非正态能力（内核 + UI）、Pareto + 鱼骨图（内核 + UI）。
+> **代码规模**：内核 9 文件（spcCore/rules/msa/attribute/phase/laney/kappa/capabilityNonParam/pareto/fishbone）+ UI（QualityPanel + AttributeSubPanel）+ 测试，**零新依赖**。
 > 本文档不构成 AIAG / Bosch / VDA 合规认证声明；正式发布前须由计量/质量工程师审阅。
 
 ---
@@ -33,10 +33,12 @@ src/lib/qe/                  # 质量工程内核（纯 JS，可被 Node 类型�
 ├── phase.ts     (300 行)    # Phase I/II 定限冻结（计量 + 属性，含 Laney σ̂_z）
 ├── laney.ts     (115 行)    # Laney p′/u′ 过散控制图（σ_z 均值极差法）
 ├── kappa.ts     (270 行)    # Kappa 属性一致性（Cohen/Fleiss + 评价者间/内部/vs 标准）
-└── capabilityNonParam.ts (120 行) # 非正态过程能力（经验分位数法 Cp/Cpk）
+├── capabilityNonParam.ts (120 行) # 非正态过程能力（经验分位数法 Cp/Cpk）
+├── pareto.ts     (97 行)    # Pareto 图（缺陷排序 + 累计百分比 + 80/20 分界）
+└── fishbone.ts   (78 行)    # 因果(鱼骨)图（6M 结构 + 自定义类别）
 
 src/components/
-├── QualityPanel.tsx         # 五子标签 UI（SPC / 属性图 / Type-1 / Gage R&R / Kappa）
+├── QualityPanel.tsx         # 七子标签 UI（SPC/属性图/Type-1/Gage R&R/Kappa/Pareto/鱼骨图）
 └── AttributeSubPanel.tsx    # 属性图子面板（330 行，含阶梯限 SVG + p′/u′）
 
 spike/scripts/
@@ -48,7 +50,9 @@ spike/scripts/
 ├── e2e_phase.mjs         (203 行)  # 冻结工作流浏览器端到端 21 项
 ├── test_laney.mjs        (127 行)  # Laney 内核单测 30 项
 ├── test_kappa.mjs        (115 行)  # Kappa 内核单测 30 项
-└── test_capability_np.mjs(95 行)   # 非正态能力内核单测 26 项
+├── test_capability_np.mjs(95 行)   # 非正态能力内核单测 26 项
+├── test_pareto.mjs        (76 行)  # Pareto 内核单测 22 项
+└── test_fishbone.mjs      (66 行)  # 鱼骨图内核单测 15 项
 ```
 
 三条既有架构原则全部遵守：
@@ -240,11 +244,41 @@ laneyChart(kind: 'p'|'u', counts, sizes?): LaneyResult
 > σ̂_z 显示 2.261 = 2.293×√(1−p̄)（正是 u 公式的指纹）。正确做法：断言前先经
 > `baseKind()` 映射出内核合法的 `bk`，并用 `if (bk === 'p' || bk === 'u')` 收窄类型。
 
+### 3.7 `pareto.ts` —— Pareto 图（缺陷排序 + 累计百分比）
+
+**方法**（Minitab / JMP「Pareto Chart」同口径）：类别按频次**降序**（同频次按字母序稳定排序
+保证确定性），累计百分比 = 前缀和 / 总频次 × 100。「关键少数」= 从上往下累计首次 ≥ 80% 的位置。
+
+```ts
+paretoChart(categories: string[], counts: number[]): ParetoResult
+// ParetoResult = {
+//   items: { category, count, percent, cumulativePercent }[],
+//   total, vitalFewIndex, vitalFewCumPercent
+// }
+```
+
+**退化守卫**：空类别、长度不一致、负/非整数频次、全零频次（总频次=0 无法排序）均抛错。
+单类别正常返回（累计=100%、关键少数=它自己）。含零频次类别正常排序（排末位）。
+
+### 3.8 `fishbone.ts` —— 因果(鱼骨)图（6M 结构）
+
+**结构**：`FishboneCategory{name, causes: FishboneCause[]}`；`FishboneCause{name, subCauses?}`
+可带二级分支。默认 `DEFAULT_6M` = 人 Man / 机 Machine / 料 Material / 法 Method /
+测 Measurement / 环 Environment（6 类，空原因）。
+
+```ts
+fishbone(categories: FishboneCategory[] = DEFAULT_6M): FishboneResult
+// FishboneResult = { categories, categoryCount, causeCount, hasSubCauses }
+```
+
+**退化守卫**：空类别、空/空白类别名、空原因名抛错。**保持传入顺序**（不排序，因 6M 有习惯顺序）。
+纯数据结构，SVG 布局由 UI 渲染（当前为树形卡片占位，完整鱼骨 SVG 待迭代）。
+
 ---
 
 ## 4. UI 设计（`QualityPanel.tsx`）
 
-质量面板挂在顶部「质量」标签页下，内部再分**五个**子标签：
+质量面板挂在顶部「质量」标签页下，内部再分**七个**子标签：
 
 | 子标签 | 交互 | 输出 |
 |---|---|---|
@@ -253,6 +287,8 @@ laneyChart(kind: 'p'|'u', counts, sizes?): LaneyResult
 | **Type-1 量具** | 测量列 + 参考值 + USL + LSL + 分辨率 | Cg/Cgk/偏差/t/95%CI 表 + 三色判定 badge |
 | **Gage R&R** | 零件列 + 操作者列 + 测量值列 + 方法(ANOVA/均值极差) + USL/LSL | EV/AV/GRR/PV/TV 表 + %Contribution/%StudyVar/%Tolerance + ndc + AIAG 判定 |
 | **Kappa 一致性** | 零件列 + 评价者列 + 判定列 + 试验序号列(可选) | 评价者间 κ + %一致 + 每评价者内部 κ/一致% + vs 标准表 + Landis-Koch 判定 |
+| **Pareto 图** | 类别列 + 频次列 | SVG 条形图（频次降序）+ 累计百分比折线 + 80% 红色虚线 + 关键少数分界表 |
+| **鱼骨图** | 类别 + 原因（6M 默认 / 自定义）| 六格树形卡片展示；`fishbone(DEFAULT_6M)` 重置 |
 
 Kappa 子面板（`QualityPanel.tsx` 内联，2026-11-30）要点：
 - **数据形态**：每行 = 一个评价者对一个零件的一次判定（part/appraiser/judgment [+trial]）。
@@ -397,12 +433,32 @@ UI 工程要点：
 改用**样本标准差**作分母（0.294>0.15）正确检出。n=5 时 Q(0.135%) 被 clamp 到下界（h<1），
 属预期边界，断言改为 `=== 下界`。
 
+### 5.2f Pareto 内核单测（`test_pareto.mjs`，**22 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① 排序与累计百分比 | 5 类（裂纹45/气泡25/毛刺15/划伤10/污渍5，总100）：降序正确、累计 45→70→85→95→100；**关键少数分界=前三类（累计85%≥80%）** |
+| ② 80/20 典型 | 10 类前 2 占恰好 80%：分界索引=1（≥80 含该点）；同频次按字母序稳定排序 |
+| ③ 单类别与边界 | 单类别 total/累计=100%/关键少数=自身；含零频次正常排末位 |
+| ④ 错误路径 | 空类别 / 长度不一致 / 全零频次 / 负频次 / 非整数频次全部抛错 |
+
+### 5.2g 鱼骨图内核单测（`test_fishbone.mjs`，**15 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① 默认 6M | 6 类别（人机料法测环）、causeCount=0、hasSubCauses=false；`DEFAULT_6M` 常量导出 |
+| ② 自定义 + 原因 | 2 类别 3 原因、检出二级分支（刀具磨损→寿命到期/进给过大）；无二级标记正确 |
+| ③ 类别顺序保持 | 传入 [环,法,人] 保持原序（不排序，6M 有习惯顺序） |
+| ④ 错误路径 | 空类别 / 空白类别名 / 空原因名抛错 |
+
+### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **33 项** + `e2e_phase.mjs` **21 项**全绿）
+
 Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）：
 
 `e2e_quality_msa.mjs`（19 项）：
 ```
 1. 导入 Type-1 CSV（30 行重复测量）→ 成功
-2. 切「质量」标签 → 四个子标签可见 + SPC 控制图 SVG 渲染
+2. 切「质量」标签 → 七个子标签可见 + SPC 控制图 SVG 渲染
 3. Type-1 子面板 → 填参考值/USL/LSL → Cg/Cgk/偏差/p值表全出 + 判定 badge
    （实测 Cg=1.0886，mean=10.00263, s=0.00306）
 4. 导入 Gage R&R CSV（5零件×3操作者×3重复=45行平衡）→ 选三列
@@ -413,7 +469,7 @@ Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）�
 
 `e2e_attribute.mjs`（33 项）：
 ```
-1. 四子标签全部可见
+1. 七子标签全部可见
 2. p 图变 n：导入 20 子组（n=80..400，末组 40/200 超限）
    → badge「不受控（5 违规）」、CL=2.83%（加权）、UCL=5.35%–7.78%（区间显示）
    → 变 n 阶梯限提示、超限点触发 WE1
@@ -454,10 +510,12 @@ Type-1 / GRR / 属性图全链路与截图。
 | `npm run test:laney` | **30/30** |
 | `npm run test:kappa` | **30/30** |
 | `npm run test:capnp` | **26/26** |
+| `npm run test:pareto` | **22/22** |
+| `npm run test:fishbone` | **15/15** |
 | `npm run test:e2e:suite` | **8/8** |
 | `npm run verify:all` | **exit 0**（typecheck + build + Phase 0 + 全部单测 + S5 + 合规） |
 
-e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(33) / `phase`(21)。Kappa 与非参数能力本轮以内核单测 + typecheck 覆盖，e2e 待后续补段（质量面板五子标签可见性断言需同步）。
+e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(33) / `phase`(21)。Kappa / 非参数能力 / Pareto / 鱼骨图本轮以内核单测 + typecheck 覆盖；Pareto/鱼骨图子标签已纳入 e2e 的「七子标签可见」断言（`e2e_attribute` 第 1 段 / `e2e_quality_msa` 第 2 段），完整功能 e2e 待后续补段。
 
 ---
 
@@ -487,6 +545,10 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
   子面板都有「定限基期 → 冻结 → 解除」工作流）。
 - Kappa 分析目前只读众数判定（多评价者对零件的代表判定），未做逐次判定的 Cohen 细化。
 - 非参数能力要求 ≥ 100 点（与 Minitab 口径一致），少于 100 点抛错（非降级为 null）。
+- Pareto 图的类别列当前要求预先聚合（GROUP BY），未支持直接读明细行并计数。
+- 鱼骨图当前为**结构化树形卡片**展示（6M + 自定义），完整的鱼骨 SVG 布局（主刺+斜分支）
+  待后续迭代；不支持从 Pareto 一键跳转到鱼骨图。
+- Pareto 与鱼骨图以**内核单测 + e2e 可见性断言**覆盖，完整功能 e2e 待后续补段。
 
 **Phase 2 质量工程后续待做**
 - ~~扩展控制图：p/np/c/u 属性图~~ ✅ 已完成；剩余：I-MR-S、变限计量图、moving range 子组。
@@ -495,7 +557,8 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
 - MSA 扩展：交叉 Gage R&R 增量法、线性度/偏倚研究。
 - ~~Phase I/II 控制图：从稳定基期定限 → 冻结 → 判后续数据~~ ✅ 已完成（`phase.ts` + SPC UI + 36 单测 + 21 e2e）。
 - 规格限从列元数据自动带出（省去手动填写）。
-- 图形增强：Pareto / 因果(鱼骨)图。
+- ~~图形增强：Pareto / 因果(鱼骨)图~~ ✅ 已完成（`pareto.ts` 22 单测 + `fishbone.ts` 15 单测 +
+  Pareto SVG 图表 + 鱼骨图树形卡片；完整鱼骨 SVG 布局待迭代）。
 - **DOE 设计向导**（另一条主线，须先攻 webR 浏览器化）。
 
 **下一步建议**：把质量面板在 Tauri 桌面窗口（`tools\start-dev.cmd`）实测一遍，

@@ -29,11 +29,13 @@ import {
 import { type1GageStudy, crossedGageRR, type Type1Result, type GageRRResult } from '../lib/qe/msa';
 import { attributeAgreement, kappaGrade, type KappaResult } from '../lib/qe/kappa';
 import { nonParamCapability, type NonParamCapabilityResult } from '../lib/qe/capabilityNonParam';
+import { paretoChart, type ParetoResult } from '../lib/qe/pareto';
+import { fishbone, DEFAULT_6M, type FishboneResult } from '../lib/qe/fishbone';
 import AttributeSubPanel from './AttributeSubPanel';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 type ChartKind = 'i-mr' | 'xbar-r' | 'xbar-s';
-type QeSubTab = 'spc' | 'attr' | 'type1' | 'gagerr' | 'kappa';
+type QeSubTab = 'spc' | 'attr' | 'type1' | 'gagerr' | 'kappa' | 'pareto' | 'fishbone';
 type GageRRMethod = 'anova' | 'average-range';
 
 const QE_SUB_TABS: { id: QeSubTab; label: string; hint: string }[] = [
@@ -42,6 +44,8 @@ const QE_SUB_TABS: { id: QeSubTab; label: string; hint: string }[] = [
   { id: 'type1', label: 'Type-1 量具', hint: 'Cg / Cgk · 偏差检验' },
   { id: 'gagerr', label: 'Gage R&R', hint: 'EV · AV · GRR · ndc' },
   { id: 'kappa', label: 'Kappa 一致性', hint: '属性一致性 · 评价者间' },
+  { id: 'pareto', label: 'Pareto 图', hint: '缺陷排序 · 80/20' },
+  { id: 'fishbone', label: '鱼骨图', hint: '因果分析 · 6M' },
 ];
 
 const VERDICT_LABEL: Record<string, string> = {
@@ -91,10 +95,19 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [kapJudgeCol, setKapJudgeCol] = useState<string>('');
   const [kapTrialCol, setKapTrialCol] = useState<string>('');  // 可选：重复试验序号列
 
+  // ── Pareto 图参数 ─────────────────────────────────────────────────
+  const [parCatCol, setParCatCol] = useState<string>('');
+  const [parCountCol, setParCountCol] = useState<string>('');
+
+  // ── 鱼骨图（因果分析）参数 ────────────────────────────────────────
+  const [fbCategories, setFbCategories] = useState<FishboneResult>(() => fishbone());
+
   // Gage R&R 长格式原始行缓存
   const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
   // Kappa 长格式原始行缓存
   const [kapRows, setKapRows] = useState<Record<string, unknown>[]>([]);
+  // Pareto 聚合行缓存
+  const [parRows, setParRows] = useState<Record<string, unknown>[]>([]);
 
   useEffect(() => {
     const unsub: ActiveTableListener = (t) => setTable(t);
@@ -173,6 +186,27 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     })();
     return () => { cancelled = true; };
   }, [subTab, table, kapPartCol, kapApprCol, kapJudgeCol, kapTrialCol]);
+
+  // Pareto：拉类别+频次聚合数据（GROUP BY 类别列，频次列 SUM）
+  useEffect(() => {
+    if (subTab !== 'pareto') return;
+    if (!parCatCol || !parCountCol) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ddb = await getBrowserDuckDb();
+        const sql = `SELECT ${quoteIdent(parCatCol)} AS category, SUM(CAST(${quoteIdent(parCountCol)} AS DOUBLE)) AS count
+                    FROM ${quoteIdent(table)}
+                    WHERE ${quoteIdent(parCatCol)} IS NOT NULL AND ${quoteIdent(parCountCol)} IS NOT NULL
+                    GROUP BY ${quoteIdent(parCatCol)}`;
+        const res = materialize(await ddb.conn.query(sql));
+        if (!cancelled) setParRows(res.rows);
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [subTab, table, parCatCol, parCountCol]);
 
   // ── 计算结果（memo）────────────────────────────────────────────────
 
@@ -315,6 +349,21 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       return attributeAgreement(judgments);
     } catch { return null; }
   }, [kapRows]);
+
+  // ── Pareto 图 ─────────────────────────────────────────────────────
+  const paretoResult = useMemo(() => {
+    if (parRows.length < 1) return null;
+    try {
+      const cats: string[] = [];
+      const counts: number[] = [];
+      for (const r of parRows) {
+        cats.push(String(r.category));
+        counts.push(Math.round(Number(r.count)));
+      }
+      if (cats.length < 1) return null;
+      return paretoChart(cats, counts);
+    } catch { return null; }
+  }, [parRows]);
 
   const numCols = cols.filter((c) => NUMERIC.test(c.type));
 
@@ -540,6 +589,58 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
               ) : (
                 <p className="hint">请选择零件列 + 评价者列 + 判定列。</p>
               )}
+            </>
+          )}
+
+          {/* ══ Pareto 子面板 ══ */}
+          {subTab === 'pareto' && (
+            <>
+              <div className="demo-controls">
+                <label className="demo-label">类别列</label>
+                <select className="tbl-name" value={parCatCol} onChange={(e) => setParCatCol(e.target.value)} style={{ width: 120 }}>
+                  <option value="">— 选择 —</option>
+                  {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+                <label className="demo-label">频次列</label>
+                <select className="tbl-name" value={parCountCol} onChange={(e) => setParCountCol(e.target.value)} style={{ width: 120 }}>
+                  <option value="">— 选择 —</option>
+                  {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                </select>
+              </div>
+              <p className="hint" style={{ marginTop: 4 }}>
+                Pareto 图：按类别聚合频次，降序排列并叠加累计百分比折线。
+                红色虚线为 80% 参考线，标记「关键少数」类别。
+              </p>
+              {paretoResult ? (
+                <ParetoView p={paretoResult} />
+              ) : (
+                <p className="hint">请选择类别列 + 频次列（频次为非负整数，总频次 &gt; 0）。</p>
+              )}
+            </>
+          )}
+
+          {/* ══ 鱼骨图（因果分析）子面板 ══ */}
+          {subTab === 'fishbone' && (
+            <>
+              <div className="demo-controls">
+                <button
+                  className="seg"
+                  onClick={() => setFbCategories(fishbone(DEFAULT_6M))}
+                  title="重置为 6M 默认类别"
+                >
+                  重置为 6M
+                </button>
+                <span className="demo-label">
+                  {fbCategories.categoryCount} 类别 · {fbCategories.causeCount} 原因
+                  {fbCategories.hasSubCauses && ' · 含二级'}
+                </span>
+              </div>
+              <p className="hint" style={{ marginTop: 4 }}>
+                鱼骨图（因果分析）：经典的 6M 分类（人/机/料/法/测/环）。
+                输入各类别下的可能原因，图形化展示根因分析结构。
+                目前为占位视图——完整可编辑鱼骨图待后续实现。
+              </p>
+              <FishboneView fb={fbCategories} />
             </>
           )}
         </>
@@ -901,6 +1002,117 @@ function KappaView({ k }: { k: KappaResult }) {
         判定阈值（Landis &amp; Koch / AIAG）：κ ≥ 0.75 很好 · 0.4–0.75 尚可 · &lt; 0.4 差。
         内部一致性 = 同一评价者对同一零件重复判定的全同比例；评价者间 = 各评价者对
         每零件众数判定的 Fleiss Kappa。
+      </p>
+    </div>
+  );
+}
+
+// ── Pareto 图子视图（SVG 条形 + 累计折线 + 80% 参考线）──────────────
+
+function ParetoView({ p }: { p: ParetoResult }) {
+  const W = 680, H = 260, PAD_L = 50, PAD_R = 50, PAD_T = 20, PAD_B = 60;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+  const k = p.items.length;
+  const bw = plotW / k;
+  const maxCount = Math.max(...p.items.map(i => i.count));
+  const yCount = (v: number) => PAD_T + plotH - (v / (maxCount || 1)) * plotH;
+  const yPct = (v: number) => PAD_T + plotH - (v / 100) * plotH;
+  // 条形中心 x（含累计折线点）
+  const cx = (i: number) => PAD_L + bw * i + bw / 2;
+  const cumPath = p.items.map((it, i) =>
+    `${i === 0 ? 'M' : 'L'}${cx(i).toFixed(1)},${yPct(it.cumulativePercent).toFixed(1)}`
+  ).join(' ');
+  const y80 = yPct(80);
+  const vital = p.vitalFewIndex;
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
+        Pareto 图 <span className="note">总频次 {p.total} · 关键少数前 {vital + 1} 类（{p.vitalFewCumPercent.toFixed(1)}%）</span>
+      </h3>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
+        {/* 条形（关键少数着色区分） */}
+        {p.items.map((it, i) => (
+          <rect key={i} x={PAD_L + bw * i + bw * 0.15} y={yCount(it.count)}
+            width={bw * 0.7} height={PAD_T + plotH - yCount(it.count)}
+            fill={i <= vital ? '#5ea5e6' : '#3a5a7a'} stroke={i <= vital ? '#8fc4f0' : 'none'} strokeWidth={0.5} />
+        ))}
+        {/* 80% 参考线 */}
+        <line x1={PAD_L} x2={W - PAD_R} y1={y80} y2={y80} stroke="#ff6b6b" strokeDasharray="4,3" strokeWidth={1} />
+        <text x={W - PAD_R + 2} y={y80 + 3} fill="#ff8a8a" fontSize={9}>80%</text>
+        {/* 累计折线 */}
+        <path d={cumPath} fill="none" stroke="#e7a570" strokeWidth={1.5} />
+        {p.items.map((it, i) => (
+          <circle key={i} cx={cx(i)} cy={yPct(it.cumulativePercent)} r={2.5} fill="#e7a570" />
+        ))}
+        {/* 类别标签（旋转防重叠） */}
+        {p.items.map((it, i) => (
+          <text key={i} x={cx(i)} y={PAD_T + plotH + 12} fill="#8292aa" fontSize={9}
+            textAnchor="end" transform={`rotate(-30 ${cx(i)} ${PAD_T + plotH + 12})`}>
+            {it.category}
+          </text>
+        ))}
+        {/* 左轴频次 */}
+        <text x={PAD_L - 5} y={PAD_T + 4} fill="#8292aa" fontSize={9} textAnchor="end">{maxCount}</text>
+        <text x={PAD_L - 5} y={PAD_T + plotH + 3} fill="#8292aa" fontSize={9} textAnchor="end">0</text>
+        {/* 右轴百分比 */}
+        <text x={W - PAD_R + 2} y={PAD_T + 4} fill="#8292aa" fontSize={9}>100%</text>
+      </svg>
+      <table className="stats-table" style={{ marginTop: 8 }}>
+        <thead>
+          <tr><th>类别</th><th>频次</th><th>%</th><th>累计 %</th><th>关键少数</th></tr>
+        </thead>
+        <tbody>
+          {p.items.map((it, i) => (
+            <tr key={i}>
+              <td>{it.category}</td>
+              <td>{it.count}</td>
+              <td>{it.percent.toFixed(1)}%</td>
+              <td>{it.cumulativePercent.toFixed(1)}%</td>
+              <td>{i <= vital ? '✓' : ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ── 鱼骨图子视图（占位树形列表，完整 SVG 待后续）────────────────────
+
+function FishboneView({ fb }: { fb: FishboneResult }) {
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
+        因果分析（鱼骨图） <span className="note">6M 分类</span>
+      </h3>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+        {fb.categories.map((cat) => (
+          <div key={cat.name} style={{ background: '#1a2535', border: '1px solid #263041', borderRadius: 6, padding: 8 }}>
+            <div style={{ color: '#9fc3ee', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{cat.name}</div>
+            {cat.causes.length === 0 ? (
+              <div style={{ color: '#5a6b80', fontSize: 11 }}>（无原因）</div>
+            ) : (
+              <ul style={{ margin: 0, paddingLeft: 16, color: '#b8c7dc', fontSize: 11 }}>
+                {cat.causes.map((c, i) => (
+                  <li key={i} style={{ marginBottom: 2 }}>
+                    {c.name}
+                    {c.subCauses && c.subCauses.length > 0 && (
+                      <ul style={{ margin: '2px 0 0', paddingLeft: 14, color: '#8292aa' }}>
+                        {c.subCauses.map((sc, j) => <li key={j}>{sc}</li>)}
+                      </ul>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+      </div>
+      <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
+        当前为结构化树形展示（鱼骨图 SVG 布局待后续迭代）。经典 6M：
+        人 Man / 机 Machine / 料 Material / 法 Method / 测 Measurement / 环 Environment。
       </p>
     </div>
   );
