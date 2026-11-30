@@ -19,14 +19,18 @@ import { describeTable, materialize, quoteIdent, type ColumnInfo } from '../lib/
 import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 import { type SelectionStore } from '../lib/selection';
 import {
-  imrChart, xbarRChart, xbarSChart, capability, sliceSubgroups, type ControlChart,
+  imrChart, xbarRChart, xbarSChart, movingRangeChart,
+  capability, sliceSubgroups, type ControlChart,
 } from '../lib/qe/spcCore';
 import { evaluateRules, type RuleSet, type RuleEvaluation } from '../lib/qe/rules';
 import {
   freezeVariables, applyFrozenVariables, splitBySubgroups,
   frozenLimitsLabel, type FrozenLimits,
 } from '../lib/qe/phase';
-import { type1GageStudy, crossedGageRR, type Type1Result, type GageRRResult } from '../lib/qe/msa';
+import {
+  type1GageStudy, crossedGageRR, linearityStudy,
+  type Type1Result, type GageRRResult, type LinearityResult,
+} from '../lib/qe/msa';
 import { attributeAgreement, kappaGrade, type KappaResult } from '../lib/qe/kappa';
 import { nonParamCapability, type NonParamCapabilityResult } from '../lib/qe/capabilityNonParam';
 import { paretoChart, type ParetoResult } from '../lib/qe/pareto';
@@ -69,6 +73,8 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [ruleSet, setRuleSet] = useState<RuleSet>('all');
   const [usl, setUsl] = useState<string>('');
   const [lsl, setLsl] = useState<string>('');
+  // Moving Range 窗宽（w=2 默认与 imrChart 等价；w>2 检测更宽时间尺度漂移）
+  const [mrWindow, setMrWindow] = useState<number>(2);
   // Phase I/II 定限冻结：frozen=null 为普通模式（限随数据重算）
   const [frozen, setFrozen] = useState<FrozenLimits | null>(null);
   const [basisInput, setBasisInput] = useState<string>('20');
@@ -102,12 +108,18 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   // ── 鱼骨图（因果分析）参数 ────────────────────────────────────────
   const [fbCategories, setFbCategories] = useState<FishboneResult>(() => fishbone());
 
+  // ── MSA 线性度/偏倚参数（Type-1 扩展）─────────────────────────────
+  const [linRefCol, setLinRefCol] = useState<string>('');
+  const [linValCol, setLinValCol] = useState<string>('');
+
   // Gage R&R 长格式原始行缓存
   const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
   // Kappa 长格式原始行缓存
   const [kapRows, setKapRows] = useState<Record<string, unknown>[]>([]);
   // Pareto 聚合行缓存
   const [parRows, setParRows] = useState<Record<string, unknown>[]>([]);
+  // 线性度长格式行缓存
+  const [linRows, setLinRows] = useState<Record<string, unknown>[]>([]);
 
   useEffect(() => {
     const unsub: ActiveTableListener = (t) => setTable(t);
@@ -208,6 +220,26 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     return () => { cancelled = true; };
   }, [subTab, table, parCatCol, parCountCol]);
 
+  // 线性度：拉参考值列 + 测量列长格式数据（切换到 type1 时）
+  useEffect(() => {
+    if (subTab !== 'type1') return;
+    if (!linRefCol || !linValCol) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ddb = await getBrowserDuckDb();
+        const sql = `SELECT CAST(${quoteIdent(linRefCol)} AS DOUBLE) AS reference, CAST(${quoteIdent(linValCol)} AS DOUBLE) AS value
+                    FROM ${quoteIdent(table)}
+                    WHERE ${quoteIdent(linRefCol)} IS NOT NULL AND ${quoteIdent(linValCol)} IS NOT NULL`;
+        const res = materialize(await ddb.conn.query(sql));
+        if (!cancelled) setLinRows(res.rows);
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [subTab, table, linRefCol, linValCol]);
+
   // ── 计算结果（memo）────────────────────────────────────────────────
 
   // 冻结限是「合同」：图类型 / 子组大小变了即抽样方案变了，自动解除冻结
@@ -228,7 +260,8 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       let baseChart: ControlChart;
       if (chartKind === 'i-mr') {
         if (data.length - basis < 2) { setFreezeMsg('Phase II 观测不足 2 个'); return; }
-        baseChart = imrChart(data.slice(0, basis));
+        const baseData = data.slice(0, basis);
+        baseChart = mrWindow > 2 ? movingRangeChart(baseData, mrWindow) : imrChart(baseData);
       } else {
         const { base } = splitBySubgroups(data, subgroupSize, basis);
         const sgs = sliceSubgroups(base, subgroupSize).subgroups;
@@ -249,7 +282,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
         if (data.length - cut < 2) return null;
         const p2 = data.slice(cut);
         let p2Chart: ControlChart;
-        if (chartKind === 'i-mr') p2Chart = imrChart(p2);
+        if (chartKind === 'i-mr') p2Chart = mrWindow > 2 ? movingRangeChart(p2, mrWindow) : imrChart(p2);
         else {
           const sgs = sliceSubgroups(p2, subgroupSize).subgroups;
           if (sgs.length < 1) return null;
@@ -260,7 +293,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
         return { chart, rules, splitIndex: null as number | null };
       }
       let chart: ControlChart;
-      if (chartKind === 'i-mr') chart = imrChart(data);
+      if (chartKind === 'i-mr') chart = mrWindow > 2 ? movingRangeChart(data, mrWindow) : imrChart(data);
       else {
         const { subgroups } = sliceSubgroups(data, subgroupSize);
         if (subgroups.length < 2) return null;
@@ -269,7 +302,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       const rules = evaluateRules(chart.points, chart.centerLine, chart.ucl, chart.lcl, ruleSet);
       return { chart, rules, splitIndex: null as number | null };
     } catch { return null; }
-  }, [data, chartKind, subgroupSize, ruleSet, frozen]);
+  }, [data, chartKind, subgroupSize, ruleSet, frozen, mrWindow]);
 
   const capResult = useMemo(() => {
     if (data.length < 2) return null;
@@ -303,6 +336,18 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       return type1GageStudy(data, ref, tUsl, tLsl, res || 0);
     } catch { return null; }
   }, [data, refValue, type1Usl, type1Lsl, resolution]);
+
+  // ── MSA 线性度研究 ───────────────────────────────────────────────
+  const linearResult = useMemo(() => {
+    if (linRows.length < 6) return null;
+    try {
+      const data = linRows.map((r) => ({
+        reference: Number(r.reference),
+        value: Number(r.value),
+      }));
+      return linearityStudy(data);
+    } catch { return null; }
+  }, [linRows]);
 
   const grrResult = useMemo(() => {
     if (rawRows.length < 4) return null;
@@ -414,6 +459,14 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
                     </select>
                   </>
                 )}
+                {chartKind === 'i-mr' && (
+                  <>
+                    <label className="demo-label">MR 窗宽 w</label>
+                    <select className="tbl-name" value={mrWindow} onChange={(e) => setMrWindow(Number(e.target.value))} style={{ width: 60 }}>
+                      {[2, 3, 4, 5, 6].map(w => <option key={w} value={w}>{w}</option>)}
+                    </select>
+                  </>
+                )}
                 <label className="demo-label">规则</label>
                 <select className="tbl-name" value={ruleSet} onChange={(e) => setRuleSet(e.target.value as RuleSet)} style={{ width: 160 }}>
                   <option value="western-electric">Western Electric (4)</option>
@@ -504,6 +557,32 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
               ) : (
                 <p className="hint">请填写参考值 + USL + LSL（且 USL &gt; LSL），当前表至少 10 行数值数据。</p>
               )}
+
+              {/* MSA 偏倚-线性度研究（AIAG §3，扩展 Type-1） */}
+              <div style={{ marginTop: 16, borderTop: '1px solid #263041', paddingTop: 8 }}>
+                <div className="demo-controls">
+                  <label className="demo-label">线性度参考值列</label>
+                  <select className="tbl-name" value={linRefCol} onChange={(e) => setLinRefCol(e.target.value)} style={{ width: 110 }}>
+                    <option value="">— 选择 —</option>
+                    {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                  </select>
+                  <label className="demo-label">测量列</label>
+                  <select className="tbl-name" value={linValCol} onChange={(e) => setLinValCol(e.target.value)} style={{ width: 110 }}>
+                    <option value="">— 选择 —</option>
+                    {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                  </select>
+                </div>
+                <p className="hint" style={{ marginTop: 4 }}>
+                  偏倚-线性度研究（AIAG §3）：长格式数据，每行 = {`{reference: 标准件真值, value: 测量值}`}。
+                  至少 3 个不同参考值水平（建议 ≥ 5），每水平 ≥ 2 次重复。
+                  %线性度 = 回归斜率 × 100；偏倚随参考值漂移时提示需要校准。
+                </p>
+                {linearResult ? (
+                  <LinearityView lin={linearResult} />
+                ) : (
+                  <p className="hint">请选择线性度参考值列 + 测量列（至少 6 条长格式记录，≥ 3 个不同参考值）。</p>
+                )}
+              </div>
             </>
           )}
 
@@ -1082,37 +1161,172 @@ function ParetoView({ p }: { p: ParetoResult }) {
 // ── 鱼骨图子视图（占位树形列表，完整 SVG 待后续）────────────────────
 
 function FishboneView({ fb }: { fb: FishboneResult }) {
+  const cats = fb.categories;
+  // SVG 布局：主刺水平居中，6M 类别三上三下沿主刺分布。
+  const W = 720, H = 360;
+  const HEAD_X = 650;   // 鱼头（问题框）左边界
+  const TAIL_X = 30;    // 鱼尾
+  const SPINE_Y = H / 2; // 主刺 y
+  // 类别沿主刺分布：上排（索引 0,2,4）下排（1,3,5）
+  const slots = cats.map((_, i) => {
+    const up = i % 2 === 0;
+    const tier = Math.floor(i / 2); // 0,1,2 → 三档沿主刺
+    // 三档 x 位置：靠近鱼尾、中间、靠近鱼头
+    const xs = [0.22, 0.45, 0.68];
+    return { up, x: TAIL_X + (HEAD_X - TAIL_X - 40) * xs[tier] };
+  });
+
   return (
     <div style={{ marginTop: 12 }}>
       <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
-        因果分析（鱼骨图） <span className="note">6M 分类</span>
+        因果分析（鱼骨图） <span className="note">6M 分类 · {fb.causeCount} 原因</span>
       </h3>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-        {fb.categories.map((cat) => (
-          <div key={cat.name} style={{ background: '#1a2535', border: '1px solid #263041', borderRadius: 6, padding: 8 }}>
-            <div style={{ color: '#9fc3ee', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{cat.name}</div>
-            {cat.causes.length === 0 ? (
-              <div style={{ color: '#5a6b80', fontSize: 11 }}>（无原因）</div>
-            ) : (
-              <ul style={{ margin: 0, paddingLeft: 16, color: '#b8c7dc', fontSize: 11 }}>
-                {cat.causes.map((c, i) => (
-                  <li key={i} style={{ marginBottom: 2 }}>
-                    {c.name}
-                    {c.subCauses && c.subCauses.length > 0 && (
-                      <ul style={{ margin: '2px 0 0', paddingLeft: 14, color: '#8292aa' }}>
-                        {c.subCauses.map((sc, j) => <li key={j}>{sc}</li>)}
-                      </ul>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ))}
-      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
+        {/* 主刺 */}
+        <line x1={TAIL_X} y1={SPINE_Y} x2={HEAD_X} y2={SPINE_Y} stroke="#5ea5e6" strokeWidth={2.5} />
+        {/* 鱼尾 */}
+        <polyline points={`${TAIL_X - 18},${SPINE_Y - 18} ${TAIL_X},${SPINE_Y} ${TAIL_X - 18},${SPINE_Y + 18}`}
+          fill="none" stroke="#5ea5e6" strokeWidth={2} />
+        {/* 鱼头 + 问题框 */}
+        <rect x={HEAD_X} y={SPINE_Y - 24} width={64} height={48} rx={6}
+          fill="#1a2535" stroke="#9fc3ee" strokeWidth={1.5} />
+        <text x={HEAD_X + 32} y={SPINE_Y + 4} fill="#9fc3ee" fontSize={10} textAnchor="middle">问题</text>
+
+        {/* 每个类别：斜分支 + 类别名 + 原因叶子 */}
+        {cats.map((cat, i) => {
+          const { up, x } = slots[i];
+          const branchEndY = up ? SPINE_Y - 70 : SPINE_Y + 70;
+          // 斜分支：从主刺上一点斜向分支末端
+          const branchStartX = x + 22;
+          return (
+            <g key={cat.name}>
+              {/* 斜分支线 */}
+              <line x1={x + 22} y1={branchEndY} x2={branchStartX} y2={SPINE_Y}
+                stroke="#8fc4f0" strokeWidth={1.5} />
+              {/* 类别名 */}
+              <text x={x} y={up ? branchEndY - 6 : branchEndY + 14} fill="#9fc3ee"
+                fontSize={12} fontWeight={600}>{cat.name}</text>
+              {/* 原因叶子：沿斜分支排布 */}
+              {cat.causes.map((cause, j) => {
+                const t = (j + 1) / (cat.causes.length + 1); // 沿分支插值 0..1
+                const leafX = x + 22 + (branchStartX - (x + 22)) * t;
+                const leafY = branchEndY + (SPINE_Y - branchEndY) * t;
+                return (
+                  <g key={j}>
+                    <line x1={leafX} y1={leafY} x2={leafX - 14} y2={leafY}
+                      stroke="#4a6076" strokeWidth={1} />
+                    <text x={leafX - 16} y={leafY + 3} fill="#b8c7dc" fontSize={9} textAnchor="end">
+                      {cause.name}
+                    </text>
+                    {/* 二级分支：叶子下方缩进 */}
+                    {cause.subCauses?.map((sc, k) => (
+                      <text key={k} x={leafX - 18} y={leafY + 13 + k * 10} fill="#7a8ba0" fontSize={8} textAnchor="end">
+                        · {sc}
+                      </text>
+                    ))}
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })}
+      </svg>
       <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
-        当前为结构化树形展示（鱼骨图 SVG 布局待后续迭代）。经典 6M：
-        人 Man / 机 Machine / 料 Material / 法 Method / 测 Measurement / 环 Environment。
+        鱼骨图（Ishikawa）：主刺指向「问题」，6M 类别斜分支分列上下，原因叶子沿分支排布。
+        经典 6M：人 Man / 机 Machine / 料 Material / 法 Method / 测 Measurement / 环 Environment。
+      </p>
+    </div>
+  );
+}
+
+// ── MSA 线性度研究子视图（AIAG §3）────────────────────────────────
+
+function LinearityView({ lin }: { lin: LinearityResult }) {
+  const W = 680, H = 220, PAD_L = 60, PAD_R = 50, PAD_T = 20, PAD_B = 50;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+  const refs = lin.levels.map((l) => l.reference);
+  const biases = lin.levels.map((l) => l.bias);
+  const refMin = Math.min(...refs), refMax = Math.max(...refs);
+  const biasMin = Math.min(...biases, 0), biasMax = Math.max(...biases, 0);
+  const biasRange = biasMax - biasMin || 1;
+  const xOf = (v: number) => PAD_L + ((v - refMin) / (refMax - refMin || 1)) * plotW;
+  const yOf = (v: number) => PAD_T + plotH - ((v - biasMin) / biasRange) * plotH;
+  // 回归线两端点
+  const x1 = refMin, x2 = refMax;
+  const y1 = lin.slope * x1 + lin.intercept;
+  const y2 = lin.slope * x2 + lin.intercept;
+  const verdict = lin.linearitySignificant
+    ? { cls: 'badge warn', label: `线性度显著（%线性度 = ${lin.slopePct.toFixed(2)}%）` }
+    : { cls: 'badge ok', label: `线性度不显著（%线性度 = ${lin.slopePct.toFixed(2)}%）` };
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
+        偏倚-线性度研究 <span className="note">AIAG MSA §3</span>
+      </h3>
+      <div className="demo-controls" style={{ marginBottom: 8 }}>
+        <span className={verdict.cls}>{verdict.label}</span>
+        <span className="demo-label">slope={lin.slope.toFixed(5)}</span>
+        <span className="demo-label">r²={lin.rSquared.toFixed(3)}</span>
+        <span className="demo-label">avg bias={lin.avgBias.toFixed(5)}</span>
+      </div>
+      {lin.warnings.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          {lin.warnings.map((w, i) => (
+            <p key={i} className="hint" style={{ color: '#e7a570', margin: '2px 0' }}>⚠ {w}</p>
+          ))}
+        </div>
+      )}
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
+        {/* 回归线 */}
+        <line x1={xOf(x1)} y1={yOf(y1)} x2={xOf(x2)} y2={yOf(y2)}
+          stroke="#e7a570" strokeWidth={1.5} />
+        {/* 零基线（bias=0） */}
+        <line x1={PAD_L} x2={W - PAD_R} y1={yOf(0)} y2={yOf(0)}
+          stroke="#5a6b80" strokeDasharray="3,3" strokeWidth={1} />
+        {/* 散点 + 偏倚线 */}
+        {lin.levels.map((l, i) => (
+          <g key={i}>
+            <circle cx={xOf(l.reference)} cy={yOf(l.bias)} r={3.5} fill={i === 0 ? '#5ea5e6' : i === 1 ? '#9fc3ee' : '#8fc4f0'} />
+            <text x={xOf(l.reference)} y={PAD_T + plotH + 14} fill="#8292aa" fontSize={9} textAnchor="middle">
+              {l.reference.toFixed(3)}
+            </text>
+            <text x={PAD_L - 5} y={yOf(l.bias) + 3} fill="#8292aa" fontSize={9} textAnchor="end">
+              {l.bias.toFixed(4)}
+            </text>
+          </g>
+        ))}
+        {/* 参考线端标签 */}
+        <text x={W - PAD_R + 2} y={PAD_T + 4} fill="#8292aa" fontSize={9}>bias</text>
+        <text x={PAD_L} y={H - 12} fill="#8292aa" fontSize={9}>reference</text>
+      </svg>
+      <table className="stats-table" style={{ marginTop: 8 }}>
+        <thead>
+          <tr><th>参考值</th><th>n</th><th>均值</th><th>偏倚</th><th>偏倚%</th></tr>
+        </thead>
+        <tbody>
+          {lin.levels.map((l) => (
+            <tr key={l.reference}>
+              <td>{l.reference.toFixed(4)}</td>
+              <td>{l.n}</td>
+              <td>{l.mean.toFixed(4)}</td>
+              <td>{l.bias.toFixed(4)}</td>
+              <td>{l.biasPct.toFixed(3)}%</td>
+            </tr>
+          ))}
+          <tr className="strong">
+            <td><strong>平均偏倚</strong></td>
+            <td>{lin.levels.reduce((a, l) => a + l.n, 0)}</td>
+            <td>—</td>
+            <td><strong>{lin.avgBias.toFixed(4)}</strong></td>
+            <td><strong>{lin.avgBiasPct.toFixed(3)}%</strong></td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
+        线性度 = 偏倚随参考值的线性回归（%线性度 = slope × 100，AIAG 阈值 5%）；
+        r² &gt; 0.8 表示线性关系可解释；偏倚 = mean − reference，偏倚% = bias/reference × 100。
       </p>
     </div>
   );

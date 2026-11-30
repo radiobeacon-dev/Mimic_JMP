@@ -26,9 +26,9 @@
 
 ```
 src/lib/qe/                  # 质量工程内核（纯 JS，可被 Node 类型擦除直接执行）
-├── spcCore.ts   (569 行)    # 控制图常数 / 概率函数 / 控制限 / 能力指数
+├── spcCore.ts   (627 行)    # 控制图常数 / 概率函数 / 控制限 / 能力指数 / movingRangeChart
 ├── rules.ts     (382 行)    # WE4 + Nelson 8 判异规则引擎（含变限图支持）
-├── msa.ts       (553 行)    # Type-1 量具研究 + 交叉 Gage R&R
+├── msa.ts       (683 行)    # Type-1 量具研究 + 交叉 Gage R&R + 线性度/偏倚研究
 ├── attribute.ts (236 行)    # 属性控制图 p / np / c / u
 ├── phase.ts     (300 行)    # Phase I/II 定限冻结（计量 + 属性，含 Laney σ̂_z）
 ├── laney.ts     (115 行)    # Laney p′/u′ 过散控制图（σ_z 均值极差法）
@@ -39,6 +39,9 @@ src/lib/qe/                  # 质量工程内核（纯 JS，可被 Node 类型�
 
 src/components/
 ├── QualityPanel.tsx         # 七子标签 UI（SPC/属性图/Type-1/Gage R&R/Kappa/Pareto/鱼骨图）
+│                           #   Type-1 子面板内含线性度/偏倚研究（AIAG §3）
+│                           #   SPC 子面板支持 MR 窗宽 w=2..6（movingRangeChart）
+│                           #   鱼骨图为完整 SVG Ishikawa 布局
 └── AttributeSubPanel.tsx    # 属性图子面板（330 行，含阶梯限 SVG + p′/u′）
 
 spike/scripts/
@@ -52,7 +55,9 @@ spike/scripts/
 ├── test_kappa.mjs        (115 行)  # Kappa 内核单测 30 项
 ├── test_capability_np.mjs(95 行)   # 非正态能力内核单测 26 项
 ├── test_pareto.mjs        (76 行)  # Pareto 内核单测 22 项
-└── test_fishbone.mjs      (66 行)  # 鱼骨图内核单测 15 项
+├── test_fishbone.mjs      (66 行)  # 鱼骨图内核单测 15 项
+├── test_msa_linearity.mjs (95 行)  # 线性度/偏倚内核单测 19 项
+└── test_moving_range.mjs (100 行)  # Moving Range 变窗宽内核单测 23 项
 ```
 
 三条既有架构原则全部遵守：
@@ -73,6 +78,7 @@ spike/scripts/
 | `normalCdf` / `normalQuantile` / `normalSf` | 正态 CDF/PDF/分位数 | Abramowitz-Stegun 7.1.26（\|ε\|<1.5e-7）+ Acklam 逆函数（rel.err<1.15e-9） |
 | `chi2Cdf` / `chi2Quantile` | 卡方分布 | 正则化不完全伽马 P(a,x) + Wilson-Hilferty 初值 + 牛顿迭代 |
 | `imrChart` / `xbarRChart` / `xbarSChart` | 三种控制图限 | σ_within 分别用 MR̄/d2、R̄/d2、S̄/c4 |
+| `movingRangeChart(values, w)` | 变窗宽 MR 图（w=2..25） | MRᵢ = max−min of xᵢ..xᵢ+w−1；σ=MR̄/d₂(w)；w=2 用表值 E2=2.660（与 imrChart 逐位一致），w>2 用 3/d₂(w) |
 | `capability(data, spec, sigmaWithin)` | Cp/Cpu/Cpl/Cpk（组内σ）vs Pp/Ppk（整体σ） | **两条独立代码路径，绝不混用**；σ_within 缺省则不计算 Cp/Cpk（数据区制护栏） |
 | `cpkConfidenceInterval` | Cpk 95% CI | Bissell 1990 正态近似（标注 approximate） |
 
@@ -133,6 +139,20 @@ Cgk 95% CI：Bissell 正态近似（与 Cpk 同构）
 **两个必须澄清的数学事实**（曾是测试断言的坑）：
 1. `%Contribution` 恒等式是 **GRR+PV=100%**（因 GRR²=EV²+AV²），不是 EV+AV+GRR+PV=100%（那会重复计 GRR）。
 2. `%StudyVar` **不求和 = 100%**，因为 √a+√b ≥ √(a+b)，只有某项为 0 时才等号。
+
+**偏倚-线性度研究**（AIAG MSA §3）：
+
+```
+每个参考值水平：bias_i = mean_i − reference_i，%bias = bias/reference × 100
+线性回归：bias = slope × reference + intercept
+%线性度 = slope × 100（AIAG 阈值 5%）
+r² = 拟合优度（> 0.8 可解释）
+斜率 t 检验（H0: slope=0）→ linearitySignificant = p < 0.05
+```
+数据格式：`{ reference: number, value: number }[]`（长格式），≥3 个不同参考值水平，
+每水平 ≥ 2 次重复。UI 在 Type-1 子面板内（`LinearityView` 含散点+回归线 SVG）。
+退化守卫：数据<6 条、<3 参考值水平、单水平单次重复、NaN 均抛错；
+df<5 追加警告提示参考值水平数不足。
 
 ### 3.4 `attribute.ts` —— 属性控制图 p / np / c / u
 
@@ -451,6 +471,31 @@ UI 工程要点：
 | ③ 类别顺序保持 | 传入 [环,法,人] 保持原序（不排序，6M 有习惯顺序） |
 | ④ 错误路径 | 空类别 / 空白类别名 / 空原因名抛错 |
 
+### 5.2h MSA 线性度研究内核单测（`test_msa_linearity.mjs`，**19 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① 线性偏倚（AIAG 经典） | bias=0.05·ref−0.1（r²=1）：slope=0.05、slopePct=5%、intercept=−0.1、avgBias=0.166667；检出线性度显著；df<5 + %线性度>5% 双警告 |
+| ② 随机偏倚（非线性） | r²=0.091（<1）、slope≈0（0.0014）、avgBias 小 |
+| ③ 错误路径 | 数据<6 条 / <3 参考值水平 / 单水平单次重复 / 含 NaN 全部抛错 |
+
+**踩坑**：单测文件 `.mjs` 里残留 TS 类型注解（`const data: {...}[] = []`、`!` 非空断言）——
+Node 22 直接执行 .mjs **不解析 TS 语法**，去掉类型注解后通过（与 test_laney / test_moving_range 同模式）。
+
+### 5.2i Moving Range 变窗宽内核单测（`test_moving_range.mjs`，**23 项全绿**）
+
+| 区块 | 覆盖内容 |
+|---|---|
+| ① w=2 与 imrChart 等价 | CL/UCL/LCL/sigmaWithin **逐位一致**（同一表值 E2=2.660）；MR 数 = n−1 |
+| ② w=3 数值基准 | [1,5,3,8,2,9] → MR=[4,5,6,7]、MR̄=5.5、σ=MR̄/d₂(3)=3.248671、I 图限=x̄±(3/d₂)·MR̄、MR UCL=D₄(3)·MR̄ |
+| ③ 变窗宽对比 | w=5 MR 数=46、MR̄(w=5)≥MR̄(w=2)（更大窗口有更大极差） |
+| ④ 错误路径 | w=0/1/26 抛错；观测不足(n<w+1)抛错；空数据抛错 |
+
+**踩坑 1（内核 bug）**：MR 循环起点写 `i=w` 多跳过了第一个有效窗口（w=2 → i=2 应为 i=1），
+w=2 退化为 imrChart 时不等价。修正为 `i=w-1`。
+**踩坑 2（表值口径）**：w=2 UCL 用 `3/d₂=2.6596` 与 imrChart 硬编码 `E2=2.660` 差 4e-4；
+统一为 w=2 用表值 2.660、w>2 用 3/d₂(w)，与 AIAG/Minitab 逐位一致。
+
 ### 5.3 端到端测试（`e2e_quality_msa.mjs` **19 项** + `e2e_attribute.mjs` **33 项** + `e2e_phase.mjs` **21 项**全绿）
 
 Playwright 驱动真实浏览器，走**同一套 React 代码**（非 mock）：
@@ -512,10 +557,12 @@ Type-1 / GRR / 属性图全链路与截图。
 | `npm run test:capnp` | **26/26** |
 | `npm run test:pareto` | **22/22** |
 | `npm run test:fishbone` | **15/15** |
+| `npm run test:lin` | **19/19** |
+| `npm run test:mvrange` | **23/23** |
 | `npm run test:e2e:suite` | **8/8** |
 | `npm run verify:all` | **exit 0**（typecheck + build + Phase 0 + 全部单测 + S5 + 合规） |
 
-e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(33) / `phase`(21)。Kappa / 非参数能力 / Pareto / 鱼骨图本轮以内核单测 + typecheck 覆盖；Pareto/鱼骨图子标签已纳入 e2e 的「七子标签可见」断言（`e2e_attribute` 第 1 段 / `e2e_quality_msa` 第 2 段），完整功能 e2e 待后续补段。
+e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `graph_builder` / `profiler_modal` / `quality_msa`(19) / `attribute`(33) / `phase`(21)。Kappa / 非参数能力 / Pareto / 鱼骨图 / 线性度 / Moving Range 本轮以内核单测 + typecheck 覆盖；Pareto/鱼骨图子标签已纳入 e2e 的「七子标签可见」断言（`e2e_attribute` 第 1 段 / `e2e_quality_msa` 第 2 段），完整功能 e2e 待后续补段。
 
 ---
 
@@ -546,19 +593,21 @@ e2e 全套件构成：`full_workflow`(33) / `import_link` / `datatable_xlsx` / `
 - Kappa 分析目前只读众数判定（多评价者对零件的代表判定），未做逐次判定的 Cohen 细化。
 - 非参数能力要求 ≥ 100 点（与 Minitab 口径一致），少于 100 点抛错（非降级为 null）。
 - Pareto 图的类别列当前要求预先聚合（GROUP BY），未支持直接读明细行并计数。
-- 鱼骨图当前为**结构化树形卡片**展示（6M + 自定义），完整的鱼骨 SVG 布局（主刺+斜分支）
-  待后续迭代；不支持从 Pareto 一键跳转到鱼骨图。
-- Pareto 与鱼骨图以**内核单测 + e2e 可见性断言**覆盖，完整功能 e2e 待后续补段。
+- 鱼骨图 SVG 布局已实现（主刺+斜分支+原因叶子+二级分支），但**节点坐标为几何插值**，
+  不支持拖拽编辑；从 Pareto 一键跳转鱼骨图待后续。
+- 线性度研究 p 值用**正态近似**（spcCore 无 t 分布 CDF），df≥3 时偏差可接受，
+  标注 approximate=true；严格 t 检验待补 t 分布 CDF。
+- Moving Range 的 dispersion 图 kind 复用 `'i-mr'`（ControlChart kind 联合类型未扩 `'mr'`），
+  功能正确但语义上可进一步精确。
 
 **Phase 2 质量工程后续待做**
-- ~~扩展控制图：p/np/c/u 属性图~~ ✅ 已完成；剩余：I-MR-S、变限计量图、moving range 子组。
-- ~~MSA 扩展：属性一致性分析（Kappa）~~ ✅ 已完成（`kappa.ts` + Kappa 子面板 + 30 单测）。
-- ~~非正态能力指数（非参数分位数法）~~ ✅ 已完成（`capabilityNonParam.ts` + SPC 面板开关 + 26 单测）。
-- MSA 扩展：交叉 Gage R&R 增量法、线性度/偏倚研究。
-- ~~Phase I/II 控制图：从稳定基期定限 → 冻结 → 判后续数据~~ ✅ 已完成（`phase.ts` + SPC UI + 36 单测 + 21 e2e）。
-- 规格限从列元数据自动带出（省去手动填写）。
-- ~~图形增强：Pareto / 因果(鱼骨)图~~ ✅ 已完成（`pareto.ts` 22 单测 + `fishbone.ts` 15 单测 +
-  Pareto SVG 图表 + 鱼骨图树形卡片；完整鱼骨 SVG 布局待迭代）。
+- ~~扩展控制图：p/np/c/u 属性图~~ ✅ 已完成。
+- ~~MSA 扩展：属性一致性分析（Kappa）~~ ✅ 已完成。
+- ~~非正态能力指数（非参数分位数法）~~ ✅ 已完成。
+- ~~MSA 扩展：线性度/偏倚研究~~ ✅ 已完成（`msa.ts` linearityStudy + Type-1 子面板 LinearityView + 19 单测）。
+- ~~moving range 子组~~ ✅ 已完成（`spcCore.ts` movingRangeChart w=2..25 + SPC 面板窗宽选择器 + 23 单测）。
+- ~~图形增强：Pareto / 因果(鱼骨)图~~ ✅ 已完成（`pareto.ts` + `fishbone.ts` + 鱼骨 SVG 布局）。
+- 剩余：交叉 Gage R&R 增量法、变限计量图（X̄-R/S 变 n）、规格限从列元数据自动带出。
 - **DOE 设计向导**（另一条主线，须先攻 webR 浏览器化）。
 
 **下一步建议**：把质量面板在 Tauri 桌面窗口（`tools\start-dev.cmd`）实测一遍，

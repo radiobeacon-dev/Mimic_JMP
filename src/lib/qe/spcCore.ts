@@ -424,6 +424,65 @@ export function imrChart(values: number[]): ControlChart {
 }
 
 /**
+ * Moving Range 图（变窗宽 w≥2）。
+ *
+ * 与 `imrChart`（w=2 特例）同族，但允许 MR 窗宽 w>2：MRᵢ = max−min of xᵢ..xᵢ+w−1。
+ * 组内 σ = MR̄ / d2(w)；I 图限 = x̄ ± 3σ；MR 图限 = [0, D4(w)·MR̄]。
+ *
+ * 为什么用 w>2：w=2 对**相邻两点**随机波动最敏感；w>2 平滑短周期噪声，
+ * 用于检测更宽时间尺度的漂移。Minitab 的「Moving Range」默认 w=2，但允许调整窗宽。
+ *
+ * @param values 个体值序列
+ * @param w      MR 窗宽（2..25，默认 2）
+ */
+export function movingRangeChart(values: number[], w = 2): ControlChart {
+  if (!Number.isInteger(w) || w < 2 || w > 25) {
+    throw new Error(`MR 窗宽 w 必须是 2..25 的整数，got ${w}`);
+  }
+  if (values.length < w + 1) {
+    throw new Error(`Moving Range 图（w=${w}）至少需要 ${w + 1} 个观测`);
+  }
+  const c = chartConstants(w);
+  const xBar = mean(values);
+  const mr: number[] = [];
+  for (let i = w - 1; i < values.length; i++) {
+    let lo = Infinity, hi = -Infinity;
+    for (let j = i - w + 1; j <= i; j++) {
+      if (values[j] < lo) lo = values[j];
+      if (values[j] > hi) hi = values[j];
+    }
+    mr.push(hi - lo);
+  }
+  const mrBar = mean(mr);
+  const sigmaWithin = mrBar / c.d2;
+  // I 图限系数 E2：w=2 用表值 2.660（与 imrChart / AIAG / Minitab 逐位一致）；
+  // w>2 无广泛表值，用 3/d2(w) 计算。
+  const e2 = w === 2 ? 2.660 : 3 / c.d2;
+  const points = values.map((v, i) => ({ value: v, index: i }));
+  return {
+    kind: 'i-mr',
+    points,
+    centerLine: xBar,
+    ucl: xBar + e2 * mrBar,
+    lcl: xBar - e2 * mrBar,
+    sigmaPoint: (e2 * mrBar) / 3,
+    sigmaWithin,
+    subgroupSize: 1,
+    dispersion: {
+      kind: 'i-mr',
+      // MRᵢ 覆盖 xᵢ−w+1..xᵢ，中心落在最后一个点 xᵢ
+      points: mr.map((v, i) => ({ value: v, index: i + w })),
+      centerLine: mrBar,
+      ucl: c.d4 * mrBar,
+      lcl: 0,
+      sigmaPoint: (c.d4 * mrBar - mrBar) / 3,
+      sigmaWithin,
+      subgroupSize: 1,
+    },
+  };
+}
+
+/**
  * 从数值序列按固定子组大小切分子组。
  * 返回 [subgroups, droppedTail]：末尾不足一个子组的观测丢弃（返回其数量）。
  */

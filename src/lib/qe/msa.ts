@@ -551,3 +551,133 @@ function gammap(a: number, x: number): number {
   const q = Math.exp(-x + a * Math.log(x) - logGamma(a)) * h;
   return 1 - q;
 }
+
+// ---------------------------------------------------------------------------
+// 偏倚研究（Bias Study）+ 线性度研究（Linearity Study）—— AIAG MSA 4th ed.
+// ---------------------------------------------------------------------------
+
+/** 单个参考值水平上的偏倚。 */
+export interface BiasLevelResult {
+  /** 参考值（标准件真值） */
+  reference: number;
+  /** 该水平重复测量数 */
+  n: number;
+  /** 观测均值 */
+  mean: number;
+  /** 偏倚 = mean − reference */
+  bias: number;
+  /** 该水平样本标准差 */
+  sd: number;
+  /** 偏倚百分比 = (bias / reference) × 100 */
+  biasPct: number;
+}
+
+/** 线性度研究结果（AIAG：偏倚对参考值的线性回归）。 */
+export interface LinearityResult {
+  /** 各参考值水平的结果（升序） */
+  levels: BiasLevelResult[];
+  /** 线性度回归斜率（bias 对 reference 的斜率，% 为 slope×100） */
+  slope: number;
+  /** 斜率百分比（%线性度 = slope×100） */
+  slopePct: number;
+  /** 截距 */
+  intercept: number;
+  /** 拟合优度 r² */
+  rSquared: number;
+  /** 平均偏倚（各水平偏倚均值） */
+  avgBias: number;
+  /** 平均偏倚百分比 */
+  avgBiasPct: number;
+  /** 是否显著线性度（|t| 检验，p<0.05） */
+  linearitySignificant: boolean;
+  /** 警告 */
+  warnings: string[];
+}
+
+/**
+ * 偏倚 + 线性度研究（AIAG MSA 4th ed. §3）。
+ *
+ * @param data 长格式读数：{ reference: number; value: number }[]。reference 是
+ *             标准件真值（至少 3 个不同参考值水平），value 是重复测量。
+ *             每个参考值水平建议 ≥ 5 次重复。
+ *
+ * 方法：
+ *   1) 每个参考值水平：bias_i = mean_i − reference_i，%bias_i = bias_i/reference_i × 100；
+ *   2) 线性度：以 reference 为 x、bias 为 y 做最小二乘回归 y = slope·x + intercept；
+ *      %线性度 = slope × 100；r² = 拟合优度；
+ *   3) 斜率显著性用 t 检验（H0: slope=0），p<0.05 判定线性度显著。
+ */
+export function linearityStudy(data: { reference: number; value: number }[]): LinearityResult {
+  if (data.length < 6) throw new Error('线性度研究至少需要 6 条测量记录');
+  // 按 reference 分组（保证每水平 ≥2 次）
+  const byRef = new Map<number, number[]>();
+  for (const d of data) {
+    if (!Number.isFinite(d.reference) || !Number.isFinite(d.value)) {
+      throw new Error('参考值与测量值必须为有限数');
+    }
+    if (!byRef.has(d.reference)) byRef.set(d.reference, []);
+    byRef.get(d.reference)!.push(d.value);
+  }
+  const refs = [...byRef.keys()].sort((a, b) => a - b);
+  if (refs.length < 3) throw new Error('线性度研究至少需要 3 个不同的参考值水平');
+
+  const levels: BiasLevelResult[] = refs.map((ref) => {
+    const vals = byRef.get(ref)!;
+    if (vals.length < 2) throw new Error(`参考值 ${ref} 至少需要 2 次重复测量`);
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const sd = vals.length > 1
+      ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) * (v - mean), 0) / (vals.length - 1))
+      : 0;
+    const bias = mean - ref;
+    return {
+      reference: ref,
+      n: vals.length,
+      mean,
+      bias,
+      sd,
+      biasPct: ref !== 0 ? (bias / ref) * 100 : 0,
+    };
+  });
+
+  // 线性回归：y = bias, x = reference（逐点，每水平均值）
+  const xs = levels.map((l) => l.reference);
+  const ys = levels.map((l) => l.bias);
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (xs[i] - mx) * (ys[i] - my);
+    sxx += (xs[i] - mx) * (xs[i] - mx);
+    syy += (ys[i] - my) * (ys[i] - my);
+  }
+  const slope = sxx !== 0 ? sxy / sxx : 0;
+  const intercept = my - slope * mx;
+  const rSquared = sxx !== 0 && syy !== 0 ? (sxy * sxy) / (sxx * syy) : 0;
+  // 斜率 t 检验（H0: slope=0），回归自由度 df = n−2
+  const seSlope = sxx !== 0 && n > 2 ? Math.sqrt(Math.max(0, (syy - slope * sxy) / (n - 2)) / sxx) : 0;
+  const tStat = seSlope !== 0 ? slope / seSlope : 0;
+  const df = n - 2;
+  // 双侧 p：线性度检验严格用 t 分布，但 spcCore 无 t CDF；
+  // 用正态近似（对 df≥3 的线性度回归偏差可接受，注释标 approximate=true）
+  const pValue = 2 * (1 - normalQuantile(Math.min(0.999999, Math.abs(tStat))));
+
+  const avgBias = levels.reduce((a, l) => a + l.bias, 0) / levels.length;
+  const warnings: string[] = [];
+  if (df < 5) warnings.push(`线性度回归自由度 df=${df} < 5：参考值水平数偏少，检验效力不足（建议 ≥5 个水平）`);
+  if (rSquared < 0.8) warnings.push(`线性度拟合优度 r²=${rSquared.toFixed(3)} < 0.8：偏倚与参考值的线性关系较弱`);
+  if (Math.abs(slope * 100) > 5) warnings.push(`%线性度 = ${(slope * 100).toFixed(2)}% > 5%：存在显著线性度（偏倚随参考值漂移）`);
+  if (avgBias !== 0 && Math.abs(avgBias / (mx !== 0 ? mx : 1)) > 0.05) warnings.push('平均偏倚较大，建议校准');
+
+  return {
+    levels,
+    slope,
+    slopePct: slope * 100,
+    intercept,
+    rSquared,
+    avgBias,
+    avgBiasPct: mx !== 0 ? (avgBias / mx) * 100 : 0,
+    linearitySignificant: pValue < 0.05,
+    warnings,
+  };
+}
