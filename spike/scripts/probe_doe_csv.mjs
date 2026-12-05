@@ -121,7 +121,75 @@ d <- as.data.frame(bbd(3, n0=0, coding=list(
 )));
 d`,
   },
+  // DOE 分析路径：FrF2 设计 + 真实响应 → 主效应/交互效应/半正态/ANOVA
+  {
+    id: 'doe-analysis', factors: 4, runs: 16,
+    code: `suppressMessages(library(FrF2));
+d <- as.data.frame(FrF2(nruns=16, nfactors=4, factor.names=c("A","B","C","D"),
+  randomize=FALSE));
+set.seed(7);
+d$y <- 20 + 3*d$A + 2*d$B - 1.5*d$C + 0.8*d$A*d$B + rnorm(nrow(d), 0, 0.5);
+d`,
+    analysis: true,
+  },
 ];
+
+// DOE 分析 R 表达式：自包含 —— 先构造 16-run/4 因子 FrF2 设计 + 真实响应，
+// 再做主效应 / 交互效应 / 半正态 / ANOVA。返回手工拼好的 JSON 字符串。
+// 注意：
+//   · 不依赖 jsonlite（预置包里没有），用 paste/sprintf 手工序列化。
+//   · FrF2 设计列是 factor（±1 编码），响应式必须先 as.numeric(as.character()) 转数值。
+//   · 模型用「主效应 + 两两交互」非饱和（残差 df=5），F 检验才有意义。
+const ANALYSIS_EXPR = `local({
+  suppressMessages(library(FrF2));
+  d <- as.data.frame(FrF2(nruns=16, nfactors=4, factor.names=c("A","B","C","D"),
+    randomize=FALSE));
+  fct <- c("A","B","C","D");
+  for (v in fct) d[[v]] <- as.numeric(as.character(d[[v]]));
+  set.seed(7);
+  d$y <- 20 + 3*d$A + 2*d$B - 1.5*d$C + 0.8*d$A*d$B + rnorm(nrow(d), 0, 0.5);
+  # 主效应：各因子两水平均值差
+  me <- sapply(fct, function(v) {
+    lv <- sort(unique(d[[v]]));
+    mean(d$y[d[[v]] == lv[2]]) - mean(d$y[d[[v]] == lv[1]])
+  });
+  # 两两交互效应（16-run/4 因子 = 满因子无混叠）
+  ia <- c();
+  for (i in 1:(length(fct)-1)) for (j in (i+1):length(fct)) {
+    v1 <- fct[i]; v2 <- fct[j];
+    l1 <- sort(unique(d[[v1]])); l2 <- sort(unique(d[[v2]]));
+    e11 <- mean(d$y[d[[v1]]==l1[1] & d[[v2]]==l2[1]]);
+    e12 <- mean(d$y[d[[v1]]==l1[1] & d[[v2]]==l2[2]]);
+    e21 <- mean(d$y[d[[v1]]==l1[2] & d[[v2]]==l2[1]]);
+    e22 <- mean(d$y[d[[v1]]==l1[2] & d[[v2]]==l2[2]]);
+    ia[paste0(v1,":",v2)] <- (e22 - e21 - e12 + e11) / 4;
+  }
+  # 半正态：|效应| 的 Lenth 伪标准误 + 显著性判定
+  eff <- c(me, ia);
+  s0 <- 1.5 * median(abs(eff));
+  pseudo <- if (any(abs(eff) > 2.5*s0)) 1.5*median(abs(eff[abs(eff) <= 2.5*s0])) else s0;
+  sig <- abs(eff) > 2.776 * pseudo;
+  # ANOVA：主效应 + 两两交互（非饱和，残差 df=5）
+  form <- as.formula(paste("y ~", paste(fct, collapse="*"), "-", 
+    paste(apply(combn(fct,3),2,paste,collapse=":"), collapse=" - ")));
+  fit <- lm(form, data=d);
+  an <- anova(fit);
+  # 手工拼 JSON
+  q <- function(x) paste0('"', x, '"');
+  mejson <- paste(sprintf('%s:%s', q(names(me)), sprintf("%.6f", me)), collapse=",");
+  iajson <- paste(sprintf('%s:%s', q(names(ia)), sprintf("%.6f", ia)), collapse=",");
+  sigjson <- paste(sprintf('%s:%s', q(names(eff)), as.integer(sig)), collapse=",");
+  anrows <- paste(sprintf('{"term":"%s","df":%d,"sumsq":%.6f,"meansq":%.6f,"f":%s,"p":%s}',
+    rownames(an), as.integer(an$Df), an$"Sum Sq", an$"Mean Sq",
+    ifelse(is.na(an$"F value"), "null", sprintf("%.6f", an$"F value")),
+    ifelse(is.na(an$"Pr(>F)"), "null", sprintf("%.8g", an$"Pr(>F)"))), collapse=",");
+  paste0('{"main_effects":{', mejson, '},',
+    '"interactions":{', iajson, '},',
+    '"significant":{', sigjson, '},',
+    '"lenth_pse":', sprintf("%.6f", pseudo), ',',
+    '"r2":', sprintf("%.6f", summary(fit)$r.squared), ',',
+    '"anova":[', anrows, ']}')
+})`;
 
 const INDEX_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>doe csv probe</title></head>
 <body><div id="status">loading</div>
@@ -169,6 +237,18 @@ async function main(){
       results.push({ id: d.id, dataRows, header: header.slice(0, 120), csvLen: csv.length, csvHead: csv.slice(0, 200) });
       out('done ' + d.id);
     }
+
+    // DOE 分析路径：对最后一个 doe-analysis 设计跑 ANALYSIS_EXPR
+    out('running doe-analysis...');
+    const analysisExpr = ${JSON.stringify(ANALYSIS_EXPR)};
+    let analysis = '';
+    try {
+      analysis = await webR.evalRString(analysisExpr);
+    } catch (e) {
+      analysis = 'ERROR: ' + e.message;
+    }
+    results.push({ id: 'doe-analysis-result', analysis, analysisLen: analysis.length, analysisHead: analysis.slice(0, 240) });
+    out('done doe-analysis');
     window.__results = results;
     out('ALL DONE');
   } catch (e) {
@@ -218,6 +298,28 @@ if (results && results[0] && results[0].fatal) {
 const pass = [];
 const fail = [];
 for (const r of results) {
+  if (r.id === 'doe-analysis-result') {
+    // DOE 分析路径断言：JSON 合法 + 效应/ANOVA 字段齐全 + 显著性命中真实效应
+    const raw = r.analysis || '';
+    let ok = false;
+    let detail = '';
+    try {
+      const j = JSON.parse(raw);
+      const sigKeys = Object.entries(j.significant).filter(([, v]) => v === 1).map(([k]) => k);
+      // A/B/C/D/A:B 必须被判为显著（注入的真效应），且 ANOVA 有主效应 + A:B 项
+      const mustSig = ['A', 'B', 'C', 'D', 'A:B'].every((k) => j.significant[k] === 1);
+      const hasAnova = Array.isArray(j.anova) && j.anova.some((a) => a.term === 'A');
+      const hasIA = Array.isArray(j.anova) && j.anova.some((a) => a.term === 'A:B');
+      ok = mustSig && hasAnova && hasIA && j.r2 > 0.9;
+      detail = `pse=${j.lenth_pse} sig=[${sigKeys.join(',')}] r2=${j.r2} anova_rows=${j.anova.length}`;
+    } catch (e) {
+      detail = 'JSON parse 失败: ' + e.message + ' raw=' + raw.slice(0, 120);
+    }
+    (ok ? pass : fail).push(r);
+    console.log(`${ok ? '✓' : '✗'} doe-analysis: ${ok ? 'JSON OK' : '断言失败'} · len=${r.analysisLen}`);
+    if (!ok) console.log('    detail=' + detail);
+    continue;
+  }
   const headerOk = /A|B|C|D|x1|x2|x3/.test(r.header) && r.header.includes(',');
   const rowsOk = r.dataRows >= 2;
   const ok = headerOk && rowsOk && !r.csvHead.startsWith('ERROR');
