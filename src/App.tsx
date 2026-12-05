@@ -16,6 +16,7 @@ import ProfilerModal from './components/ProfilerModal';
 import QualityPanel from './components/QualityPanel';
 import DoEPanel from './components/DoEPanel';
 import DoEAnalysis from './components/DoEAnalysis';
+import RsmAnalysis from './components/RsmAnalysis';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / Parquet → DuckDB-Wasm', state: '内核+UI 已实现' },
@@ -27,6 +28,7 @@ const MODULES = [
   { name: '导出 HTML 报告', phase: 'Phase 1', desc: '自包含交互式报告，无需装软件查看筛选', state: '内核+UI 已实现' },
   { name: 'DOE 设计向导', phase: 'Phase 2', desc: 'FrF2 / rsm / AlgDesign', state: '内核+UI 已实现' },
   { name: 'DOE 效应分析', phase: 'Phase 2', desc: '主效应 / 交互 / Lenth PSE 半正态 / ANOVA', state: '内核+UI 已实现' },
+  { name: 'RSM 响应面分析', phase: 'Phase 2', desc: 'CCD/BB · 二阶拟合 · 典型分析 · lack-of-fit · 最陡上升', state: '内核+UI 已实现' },
   { name: '质量工程 / SPC', phase: 'Phase 2', desc: 'qcc 控制图与过程能力', state: '依赖已验证' },
 ];
 
@@ -247,6 +249,7 @@ export default function App() {
           <>
             <DoEPanel />
             <DoEAnalysis />
+            <RsmAnalysis />
           </>
         )}
 

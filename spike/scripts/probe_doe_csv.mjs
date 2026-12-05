@@ -191,6 +191,68 @@ const ANALYSIS_EXPR = `local({
     '"anova":[', anrows, ']}')
 })`;
 
+// RSM 响应面分析 R 表达式：CCD → rsm() 二阶拟合 → canonical() 典型分析 + lack-of-fit
+// + steepest() 最陡上升。手工拼 JSON（预置包无 jsonlite）。
+//
+// 已用 dbg_rsm_final.mjs 在 Node 侧验证；本探针在浏览器侧交叉确认（两端须逐位一致）。
+//
+// 关键结构（实测 rsm 包）：
+//   · canonical(fit) 只返回 $xs + $eigen（无 $type），曲面类型须从特征值符号推导：
+//     全负→max（凹）、全正→min（凸）、异号→saddle。
+//   · summary(fit)$lof 行序 = FO/TWI/PQ/Residuals/Lack of fit/Pure error（须有重复中心点）。
+//   · steepest() 返回多一个名为 "|" 的列（rsm 内部格式），须 setdiff(names(),"|") 剔除。
+//   · summary(fit)$adj.r.squared 存在；canonical$eigen$values 是特征值向量。
+const RSM_EXPR = `local({
+  suppressMessages(library(rsm));
+  d <- ccd(2, n0=5, alpha="rotatable", randomize=FALSE, coding=list(x1~A, x2~B));
+  d <- as.data.frame(d);
+  set.seed(11);
+  # 真模型：凹曲面 + 最大驻点在 (-1,-1)，域内 (-1.414..1.414)
+  d$y <- 80 - 3*d$x1 - 2*d$x2 - 2*d$x1^2 - 2*d$x2^2 + d$x1*d$x2 + rnorm(nrow(d), 0, 0.3);
+  fit <- rsm(y ~ SO(x1,x2), data=d);
+  cc <- canonical(fit);
+  lof <- summary(fit)$lof;
+  lofrow <- function(pat) {
+    i <- grep(pat, rownames(lof), fixed=TRUE)[1];
+    if (is.na(i)) return(c(NA,NA,NA,NA,NA));
+    c(df=as.integer(lof[i,"Df"]), ss=as.numeric(lof[i,"Sum Sq"]), ms=as.numeric(lof[i,"Mean Sq"]),
+      F=as.numeric(lof[i,"F value"]), p=as.numeric(lof[i,"Pr(>F)"]))
+  };
+  ev <- cc$eigen$values;
+  type <- if (all(ev > 0)) "min" else if (all(ev < 0)) "max" else "saddle";
+  # 驻点是否在试验域内（CCD rotatable alpha≈1.414）
+  inside <- all(abs(cc$xs) <= 1.41421);
+  # 最陡上升路径（去掉 rsm 内部的 "|" 列）
+  sp <- steepest(fit, dist=seq(0,3,0.5));
+  sp <- sp[, setdiff(names(sp), "|"), drop=FALSE];
+  spjson <- paste(apply(sp, 1, function(r) paste0('{',
+    paste(sprintf('"%s":%.6f', names(sp), as.numeric(r)), collapse=","), '}')), collapse=",");
+  an <- anova(fit);
+  anjson <- paste(sprintf('{"term":"%s","df":%d,"ss":%.6f,"ms":%.6f,"f":%s,"p":%s}',
+    rownames(an), as.integer(an$Df), an$"Sum Sq", an$"Mean Sq",
+    ifelse(is.na(an$"F value"),"null",sprintf("%.6f",an$"F value")),
+    ifelse(is.na(an$"Pr(>F)"),"null",sprintf("%.8g",an$"Pr(>F)"))), collapse=",");
+  lf <- lofrow("Lack of fit"); pe <- lofrow("Pure error");
+  paste0('{"stationary":{', paste(sprintf('"%s":%.6f', names(cc$xs), as.numeric(cc$xs)), collapse=","), '},',
+    '"eigenvalues":[', paste(sprintf("%.6f", ev), collapse=","), '],',
+    '"surface_type":"', type, '",',
+    '"inside_region":', ifelse(inside, "true", "false"), ',',
+    '"lof":{', sprintf('"df":%s,"ss":%s,"ms":%s,"F":%s,"p":%s',
+      ifelse(is.na(lf[1]),"null",sprintf("%d",lf[1])),
+      ifelse(is.na(lf[2]),"null",sprintf("%.6f",lf[2])),
+      ifelse(is.na(lf[3]),"null",sprintf("%.6f",lf[3])),
+      ifelse(is.na(lf[4]),"null",sprintf("%.6f",lf[4])),
+      ifelse(is.na(lf[5]),"null",sprintf("%.8g",lf[5]))), '},',
+    '"pure_error":{', sprintf('"df":%s,"ms":%s',
+      ifelse(is.na(pe[1]),"null",sprintf("%d",pe[1])),
+      ifelse(is.na(pe[3]),"null",sprintf("%.6f",pe[3]))), '},',
+    '"r2":', sprintf("%.6f", summary(fit)$r.squared), ',',
+    '"adj_r2":', sprintf("%.6f", summary(fit)$adj.r.squared), ',',
+    '"coefs":{', paste(sprintf('"%s":%.6f', names(coef(fit)), as.numeric(coef(fit))), collapse=","), '},',
+    '"anova":[', anjson, '],',
+    '"steepest":[', spjson, ']}')
+})`;
+
 const INDEX_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>doe csv probe</title></head>
 <body><div id="status">loading</div>
 <script type="module">
@@ -249,6 +311,19 @@ async function main(){
     }
     results.push({ id: 'doe-analysis-result', analysis, analysisLen: analysis.length, analysisHead: analysis.slice(0, 240) });
     out('done doe-analysis');
+
+    // RSM 响应面分析路径：CCD → rsm() → canonical + lof + steepest
+    out('running rsm-analysis...');
+    const rsmExpr = ${JSON.stringify(RSM_EXPR)};
+    let rsm = '';
+    try {
+      rsm = await webR.evalRString(rsmExpr);
+    } catch (e) {
+      rsm = 'ERROR: ' + e.message;
+    }
+    results.push({ id: 'rsm-analysis-result', analysis: rsm, analysisLen: rsm.length, analysisHead: rsm.slice(0, 240) });
+    out('done rsm-analysis');
+
     window.__results = results;
     out('ALL DONE');
   } catch (e) {
@@ -317,6 +392,26 @@ for (const r of results) {
     }
     (ok ? pass : fail).push(r);
     console.log(`${ok ? '✓' : '✗'} doe-analysis: ${ok ? 'JSON OK' : '断言失败'} · len=${r.analysisLen}`);
+    if (!ok) console.log('    detail=' + detail);
+    continue;
+  }
+  if (r.id === 'rsm-analysis-result') {
+    // RSM 分析路径断言：凹曲面 → max、特征值全负、驻点域内、lof 不显著、steepest 有路径
+    const raw = r.analysis || '';
+    let ok = false;
+    let detail = '';
+    try {
+      const j = JSON.parse(raw);
+      const evOk = Array.isArray(j.eigenvalues) && j.eigenvalues.every((v) => v < 0);
+      const lofOk = j.lof && j.lof.p !== null && j.lof.p > 0.05; // 拟合良好，LOF 不显著
+      const spOk = Array.isArray(j.steepest) && j.steepest.length >= 5;
+      ok = j.surface_type === 'max' && evOk && j.inside_region && lofOk && spOk && j.r2 > 0.95;
+      detail = `type=${j.surface_type} eig=[${j.eigenvalues}] inside=${j.inside_region} lof_p=${j.lof?.p} r2=${j.r2} steepest=${j.steepest?.length}`;
+    } catch (e) {
+      detail = 'JSON parse 失败: ' + e.message + ' raw=' + raw.slice(0, 120);
+    }
+    (ok ? pass : fail).push(r);
+    console.log(`${ok ? '✓' : '✗'} rsm-analysis: ${ok ? 'JSON OK' : '断言失败'} · len=${r.analysisLen}`);
     if (!ok) console.log('    detail=' + detail);
     continue;
   }
