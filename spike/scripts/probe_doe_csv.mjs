@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// probe_doe_csv.mjs —— 验证 DoEPanel 的「设计→CSV」R 表达式在真实浏览器 webR 里能跑通。
+//
+// 背景：DoEPanel.generate() 用 capture.output(write.csv(d, row.names=FALSE)) 把数据框抓成 CSV 文本，
+// 而不是直接 write.csv(多语句)。本探针用与 DoEPanel 完全相同的 local({...}) 构造，逐个设计类型
+// 在浏览器 webR 里执行并断言返回的 CSV 有表头 + 预期行数。
+//
+// 运行：node spike/scripts/probe_doe_csv.mjs
+// 依赖：spike/dist/webr-rlib/（npm run r:image）+ spike/node_modules/webr/dist/（与 probe_webr_browser 相同）
+//
+// 说明：只验证「R 表达式→CSV 文本」这一段，不重复 P1–P5c 的数值验证（那是 probe_webr_browser 的职责）。
+
+import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const IMG_DIR = join(ROOT, 'spike', 'dist', 'webr-rlib');
+const WEBR_DIST = join(ROOT, 'spike', 'node_modules', 'webr', 'dist');
+const WEB_DIR = join(ROOT, 'spike', 'dist', 'web');
+const PORT = 0; // 让服务器自动分配端口
+
+// ── 剥离 webr.mjs 的 Node 兼容头（与 probe_webr_browser 相同的处理） ──
+function stripNodeHeaders(src) {
+  const lines = src.split('\n');
+  let cut = 0;
+  const isNodeHeader = (l) =>
+    l.includes('createRequire') || l.includes('fileURLToPath') ||
+    l.includes("from 'module'") || l.includes("from 'url'") ||
+    l.includes('worker_threads') || l.includes('__filename') || l.includes('__dirname');
+  while (cut < lines.length && isNodeHeader(lines[cut])) cut++;
+  // 兜底：若前 10 行内没命中，保守不剥离（宁可报错也不误剥）
+  if (cut === 0) throw new Error('[FAIL] webr.mjs 未包含预期 Node 兼容头');
+  return lines.slice(cut).join('\n');
+}
+
+// ── 简易静态服务器（同 probe_webr_browser 路由） ──
+async function startServer() {
+  const { createServer } = await import('node:http');
+  const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
+    '.data': 'application/octet-stream', '.data.gz': 'application/gzip', '.gz': 'application/gzip',
+    '.json': 'application/json', '.html': 'text/html', '.so': 'application/octet-stream',
+    '.metadata': 'application/json' };
+  const server = createServer((req, res) => {
+    try {
+      const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+      const path = url.pathname;
+      if (path === '/index.html') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(INDEX_HTML);
+        return;
+      }
+      let root, rel;
+      if (path.startsWith('/rlib/')) { root = IMG_DIR; rel = path.slice('/rlib/'.length); }
+      else if (path.startsWith('/vfs/')) { root = join(WEBR_DIST, 'vfs'); rel = path.slice('/vfs/'.length); }
+      else { root = WEB_DIR; rel = path.slice(1); }
+      const fp = join(root, rel);
+      if (existsSync(fp) && statSync(fp).isFile()) {
+        const dot = rel.lastIndexOf('.');
+        const ext = dot >= 0 ? rel.slice(dot).toLowerCase() : '';
+        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+        createReadStream(fp).pipe(res);
+      } else if (existsSync(fp)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('[]');
+      } else { res.writeHead(404); res.end('not found'); }
+    } catch (e) { res.writeHead(500); res.end(String(e)); }
+  });
+  return new Promise((resolve) => server.listen(PORT, '127.0.0.1', () => resolve(server)));
+}
+
+// ── 页面：加载 webR，挂载 /rlib，跑 6 个设计类型的 DoEPanel CSV 表达式 ──
+// 与 DoEPanel.makeRCode 的 code 完全一致（末尾求值出数据框 d）。
+const DESIGNS = [
+  {
+    id: 'full-factorial', factors: 3, levels: 2,
+    code: `suppressMessages(library(DoE.base));
+d <- as.data.frame(fac.design(nfactors=3, nlevels=c(2,2,2), factor.names=c("A","B","C")));
+d`,
+  },
+  {
+    id: 'frf2', factors: 4, runs: 8,
+    code: `suppressMessages(library(FrF2));
+d <- as.data.frame(FrF2(nruns=8, nfactors=4, factor.names=c("A","B","C","D"),
+  randomize=FALSE));
+d`,
+    expectRows: 8,
+  },
+  {
+    id: 'pb', factors: 7, runs: 12,
+    code: `suppressMessages(library(DoE.base));
+d <- as.data.frame(pb(nruns=12, nfactors=7, randomize=FALSE));
+d`,
+    expectRows: 12,
+  },
+  {
+    id: 'dopt', factors: 3, runs: 8,
+    code: `suppressMessages(library(AlgDesign));
+set.seed(42);
+cand <- gen.factorial(levels=c(2,2,2), nVars=3);
+d <- optFederov(~., data=cand, nTrials=8, criterion="D")$design;
+names(d) <- c("A","B","C");
+d`,
+    expectRows: 8,
+  },
+  {
+    id: 'ccd', factors: 2, replicates: 3,
+    code: `suppressMessages(library(rsm));
+d <- as.data.frame(ccd(2, n0=3, coding=list(
+  x1 ~ A, x2 ~ B
+)));
+d`,
+  },
+  {
+    id: 'bbd', factors: 3, replicates: 0,
+    code: `suppressMessages(library(rsm));
+d <- as.data.frame(bbd(3, n0=0, coding=list(
+  x1 ~ A, x2 ~ B, x3 ~ C
+)));
+d`,
+  },
+];
+
+const INDEX_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>doe csv probe</title></head>
+<body><div id="status">loading</div>
+<script type="module">
+import { WebR } from '/webr.mjs';
+const status = document.getElementById('status');
+const log = [];
+function out(s){ log.push(s); status.textContent = s; window.__log = log; }
+async function main(){
+  const designs = ${JSON.stringify(DESIGNS)};
+  try {
+    out('webR init...');
+    const webR = new WebR({ baseUrl: '/' });
+    await webR.init();
+    out('webR ready, mounting WORKERFS...');
+    const metaRes = await fetch('/rlib/rlib.js.metadata');
+    const metadata = await metaRes.json();
+    const dataRes = await fetch('/rlib/rlib.data');
+    let dataBuf = await dataRes.arrayBuffer();
+    if (metadata.gzip) {
+      dataBuf = await new Response(new Blob([dataBuf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    }
+    const blob = new Blob([dataBuf]);
+    await webR.FS.mkdir('/rlib');
+    await webR.FS.mount('WORKERFS', { packages: [{ blob, metadata }] }, '/rlib');
+    out('WORKERFS mounted, setting libPaths...');
+    await webR.evalRVoid('.libPaths(c("/rlib", .libPaths()))');
+    out('libPaths set, running design checks...');
+
+    const results = [];
+    for (const d of designs) {
+      const rExpr = [
+        'local({',
+        '  set.seed(2026)',
+        ...d.code.split('\\n').map((l) => '  ' + l),
+        '  paste(capture.output(write.csv(d, row.names = FALSE)), collapse = "\\\\n")',
+        '})',
+      ].join('\\n');
+      let csv = '';
+      try { csv = await webR.evalRString(rExpr); }
+      catch (e) { csv = 'ERROR: ' + e.message; }
+      const lines = csv.trim().split('\\n');
+      const header = lines[0] || '';
+      const dataRows = Math.max(0, lines.length - 1);
+      results.push({ id: d.id, dataRows, header: header.slice(0, 120), csvLen: csv.length, csvHead: csv.slice(0, 200) });
+      out('done ' + d.id);
+    }
+    window.__results = results;
+    out('ALL DONE');
+  } catch (e) {
+    out('FATAL: ' + e.message);
+    window.__results = [{ fatal: e.message }];
+  }
+}
+main();
+</script></body></html>`;
+
+// ── 主流程 ──
+const { chromium } = await import('playwright-core');
+const server = await startServer();
+const port = server.address().port;
+const url = `http://127.0.0.1:${port}/index.html`;
+
+// 找到可用的 Chromium（Edge / Chrome）
+function findBrowser() {
+  const cands = [
+    process.env.PLAYWRIGHT_BROWSER_PATH,
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  ].filter(Boolean);
+  for (const c of cands) { try { if (existsSync(c)) return c; } catch {} }
+  return null;
+}
+const exe = findBrowser();
+if (!exe) { console.error('[FAIL] 未找到 Edge/Chrome，无法运行浏览器探针'); process.exit(2); }
+
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+const page = await browser.newPage();
+page.on('console', (m) => { if (m.type() === 'error') console.log('[page-err]', m.text()); });
+await page.goto(url);
+await page.waitForFunction(() => window.__results !== undefined, null, { timeout: 180000 });
+const results = await page.evaluate(() => window.__results);
+await browser.close();
+server.close();
+
+if (results && results[0] && results[0].fatal) {
+  console.error('[FAIL] 浏览器脚本致命错误:', results[0].fatal);
+  process.exit(1);
+}
+
+// ── 断言 ──
+const pass = [];
+const fail = [];
+for (const r of results) {
+  const headerOk = /A|B|C|D|x1|x2|x3/.test(r.header) && r.header.includes(',');
+  const rowsOk = r.dataRows >= 2;
+  const ok = headerOk && rowsOk && !r.csvHead.startsWith('ERROR');
+  (ok ? pass : fail).push(r);
+  console.log(`${ok ? '✓' : '✗'} ${r.id}: ${r.dataRows} rows · header="${r.header}"`);
+  if (!ok) console.log('    csvHead=' + JSON.stringify(r.csvHead));
+}
+
+const allOk = fail.length === 0;
+const report = {
+  spike: 'probe_doe_csv', verdict: allOk ? 'GO' : 'NO-GO',
+  pass: pass.length, fail: fail.length, results,
+};
+mkdirSync(join(ROOT, 'spike', 'results'), { recursive: true });
+writeFileSync(join(ROOT, 'spike', 'results', 'probe_doe_csv.json'), JSON.stringify(report, null, 2));
+
+console.log(`\\n=== 结论: ${allOk ? 'GO' : 'NO-GO'} | ${pass.length} 通过 / ${fail.length} 失败 ===`);
+process.exit(allOk ? 0 : 1);

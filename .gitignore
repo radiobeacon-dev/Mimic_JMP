@@ -21,6 +21,12 @@ dist/
 src-tauri/target/
 src-tauri/gen/schemas/
 
+# webR 浏览器运行时静态资源（约 70MB，由 npm run gen:webr 从 spike/ 重新生成）：
+# public/webr/ = 剥离 Node 头的 webr 0.6.1 本体 + vfs 内置 R 库
+# public/rlib/ = 预置 33 个 R 包镜像（rlib.data + rlib.js.metadata）
+public/webr/
+public/rlib/
+
 # 本地工作区记忆/会话数据（非项目交付物，含个人笔记，不入库）
 .workbuddy/
 
@@ -29,3 +35,7 @@ vslayout/
 
 # 本机 crates.io 镜像配置（tools/dev.ps1 按机器生成；CI 与其他开发者走默认源）
 src-tauri/.cargo/config.toml
+
+# WebView2 运行时数据目录（Chromium profile/cache，由 run-mimic.ps1 指向 webview-data/）
+# 本机运行时缓存，绝不入库（含 Cache/Cookies/Crashpad 等大量二进制）
+webview-data/

@@ -39,7 +39,10 @@ param(
   # Expose a DevTools/CDP endpoint on the real WebView2 window (S1 manual test use).
   # Default port 9222. Only enable when needed -- do not ship in a production install.
   [switch] $CDP,
-  [int] $CDPPort = 9222
+  [int] $CDPPort = 9222,
+  # DIAGNOSTIC: pass --disable-gpu to WebView2. Use ONLY to test whether the blank
+  # window is caused by GPU/ANGLE init stalling. Do not ship.
+  [switch] $NoGpu
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,16 +139,22 @@ if ($BuildOnly) {
 }
 
 # --- 4a. WebView2 user-data directory ----------------------------------------
-# Tauri defaults to %LOCALAPPDATA%\<identifier>. On hardened Windows hosts
-# (Defender ASR / EDR) a freshly built, unsigned exe is denied when creating
-# ANY directory under C:\Users\<user>\AppData\Local (verified: ERROR_ACCESS_DENIED
-# / os error 5), which makes Tauri's setup panic. Point WebView2 at a writable
-# project-local directory instead. Production installs can leave the variable
-# unset and use Tauri's default once the exe is signed/trusted.
-$wvData = Join-Path $Root '.workbuddy\tmp\webview-data'
+# Tauri defaults to %LOCALAPPDATA%\com.mimicjmp.app. On hardened Windows hosts a
+# freshly built, unsigned exe is denied when creating ANY directory there (os error
+# 5), and the WebView2 renderer process itself is blocked when spawned. The fix
+# that WORKED (verified 2026-12-05): keep ALL WebView2 activity inside
+# D:\AI_DEV\mimic-JMP\webview-data -- which MUST be added to Defender exclusions
+# (tools/add-defender-exclusion.ps1). Do NOT use .workbuddy\tmp\ (not excluded) or
+# %LOCALAPPDATA% (blocked). Production installs can leave this unset once signed.
+$wvData = Join-Path $Root 'webview-data'
 New-Item -ItemType Directory -Path $wvData -Force | Out-Null
 $env:MIMIC_JMP_WEBVIEW_DATA_DIR = $wvData
-Step ('WEBVIEW2 data dir = ' + $wvData)
+# WEBVIEW2_USER_DATA_FOLDER is read by WebView2 BEFORE
+# CreateCoreWebView2EnvironmentWithOptions, so it works without a message loop
+# (needed because tauri.conf.json now uses create:true and setup() must not call
+# builder.build() -- that caused a COM deadlock where the renderer never spawned).
+$env:WEBVIEW2_USER_DATA_FOLDER = $wvData
+Step ('WEBVIEW2 data dir = ' + $wvData + ' (inside Defender-excluded project root)')
 
 # --- 4b. WebView2Loader.dll next to the exe ----------------------------------
 # webview2-com-sys copies the loader into target/debug/build/.../out/x64, but
@@ -175,11 +184,27 @@ if ($CDP) {
   # WebView2 官方尊重 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 传递 Chromium 启动参数。
   # 加 --remote-debugging-port=<port> 后，DevTools/CDP 端点开在 ws://127.0.0.1:<port>，
   # Playwright 可连真实 WebView2 窗口驱动它（S1 变体实测用，按需开启，勿在生产安装用）。
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$CDPPort"
+  #
+  # Chromium 111+ 额外要求：CDP WebSocket 握手若带 Origin 头（Playwright / websockets 库默认带），
+  # 必须命中 --remote-allow-origins 白名单，否则 WS 一律被静默拒绝（HTTP 端口通≠WS 握手通）。
+  # 因此 Playwright 连 browser 端点必须配 --remote-allow-origins=*（仅本地调试用，勿在生产开）。
+  # 同时 host-rules 保证 Host 头校验通过（v66+ 要求 host 为 IP 或 localhost）。
+  # --disable-gpu / --no-sandbox 是实测让 renderer 进程能 spawn 的关键组合
+  # （Defender/EDR 在硬化的主机上会拦 GPU 进程 + 沙箱化 renderer 创建）。
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--disable-gpu --no-sandbox --remote-debugging-port=$CDPPort --remote-allow-origins=* --host-rules=`"MAP * 127.0.0.1`""
   Step "CDP on: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
   Step "  -> Playwright CDP: http://127.0.0.1:$CDPPort/json/version"
 } else {
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = ""
   Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+}
+
+if ($NoGpu) {
+  # DIAGNOSTIC ONLY: --disable-gpu forces software rendering. If the blank window
+  # becomes non-blank, the root cause is GPU/ANGLE init stalling on this host.
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS =
+    ($env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS + " --disable-gpu")
+  Step "NoGpu: added --disable-gpu to WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 }
 
 Step 'starting Vite (localhost:1420) + Tauri desktop window ...'

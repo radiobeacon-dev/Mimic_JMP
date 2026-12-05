@@ -3,6 +3,7 @@
 > 承接 Phase 0 完整放行与路线 A（AGPL-3.0-or-later）定案。
 > 本次只做两件事：**装 Rust 工具链** + **起 Tauri 2 骨架**，不写业务代码。
 > **2026-11-27 更新：MSVC Build Tools 已装、`cargo check` exit 0，硬阻塞解除（§6.1）。**
+> **2026-12-05 更新：S1 WebView2 变体 GUI 实测通过 + 桌面窗口修复定案，Phase 1 全部验收项闭环。**
 > 本文是环境结论与可复跑记录；总体计划见 `DEVELOPMENT_PLAN.md` §4 / §5 / §9。
 
 ---
@@ -278,17 +279,22 @@ C 盘用户目录**。WebView2 本身健康：Python ctypes 探针
 得 `158.0.4370.45`，`CreateCoreWebView2EnvironmentWithOptions` 异步
 `error_code = 0` 并返回有效 environment（默认目录与 Tauri 目录都成功）。
 
-#### 修复
+#### 修复（2026-12-05 终版，见 `PHASE1_WEBVIEW2_FIX.md`）
 
-- `tauri.conf.json`：窗口 `create: false`，改由 `src-tauri/src/lib.rs` 的
-  `setup` 手动 `WebviewWindowBuilder::from_config(...).build()`，以便在 Tauri
-  创建数据目录之前挂上 `.data_directory(...)`。
-- `webview_data_dir()`：优先读 `MIMIC_JMP_WEBVIEW_DATA_DIR`，否则回落到 exe
-  同目录 `EBWebView`；两者都不可写才保留 Tauri 默认（正式签名安装后可用）。
-- `dev.ps1`：把该变量设为项目内 `.workbuddy\tmp\webview-data`，并幂等复制
-  `WebView2Loader.dll` 到 `target\debug\`（`webview2-com-sys` 只把它放在
-  `build/.../out/x64/`，dev 模式 exe 旁缺它）。
-- `tools/probe-webview2.py`：保留为可复跑的 WebView2 环境诊断工具。
+早期用 `create: false` + `setup` 里手动 `builder.build()` 绕过 os error 5，
+但会导致 renderer 永不 spawn（wry `wait_with_pump` 用 `GetMessageA` 泵消息等
+WebView2 回调，而主线程被 `builder.build()` 占住 → COM 消息泵死锁）。
+**最终方案**（三层，缺一不可）：
+
+- **`tauri.conf.json` 改 `create: true`**：Tauri 原生建窗，消息泵自然运行，不再死锁。
+- **`setup()` 留空**（不调 `builder.build()`）；数据目录改由 `dev.ps1` 设
+  `WEBVIEW2_USER_DATA_FOLDER` 注入（WebView2 在创建环境**前**读它，无需消息循环）。
+- **数据目录必须落在 Defender 排除路径内**：`D:\AI_DEV\mimic-JMP\webview-data`
+  （不要用 `.workbuddy\tmp\` 或 `%LOCALAPPDATA%`）。
+- **Defender 排除**：管理员运行 `tools\add-defender-exclusion.ps1`。
+- CDP 参数加 `--disable-gpu --no-sandbox`（renderer spawn 所需）。
+- `WebView2Loader.dll` 仍需复制到 `target\debug\`（exe 同目录），保留原逻辑。
+- `tools/probe-webview2.py` / `probe-webview2-full.py`：可复跑的 WebView2 诊断工具。
 
 > **结论修正**：此前 §6.2 / §7 / §9 的「只能由 explorer 派生的桌面会话启动」
 > 是错的。修复后在自动化会话里也能正常弹出窗口；`start-dev.cmd` 依然是最
@@ -301,11 +307,10 @@ badge 结果跑出来并贴回。一键入口 `tools\verify_load.ps1`（起 dev 
 
 1. ✅ **装 Microsoft C++ Build Tools**（原唯一硬阻塞）—— **已解除，见 §6.1**。
    `cargo build` 已 exit 0 并产出 exe；GUI 窗口用 `tools\start-dev.cmd` 在桌面会话启动。
-2. **S1 的 Tauri WebView2 变体** —— **探测逻辑已完成（2026-11-28，commit 81ae50d）**。
-   `capabilities.ts` 扩展到 8 项（新增 memory64 / bulk-memory / multi-value / SIMD），
-   Node 22 V8 引擎下 4 个新探针字节全部 `validate=true`；App.tsx 显示新 badge；
-   `dev.ps1 -CDP` 暴露调试端口；`tools\verify_load.ps1` 一键实测。
-   **仅剩 GUI 实测一步**（需桌面会话，见上方「仍待验证」）。
+2. ✅ **S1 的 Tauri WebView2 变体 —— 已实测通过（2026-12-05）**。
+   探测逻辑 + GUI 实测均已闭环：`capabilities.ts` 8 项探针，
+   `tools\verify_load.ps1` 在真实 WebView2 窗口读回结果（WebAssembly/memory64/SIMD 等 ✅）。
+   **窗口渲染前提**：Defender 排除 + WebView2 数据目录修复（`docs/PHASE1_WEBVIEW2_FIX.md`）。
 3. **补齐正式应用图标**：占位 `icon.ico` 已入库（§6.1）；发布前仍需
    `npm run tauri icon <source.png>` 生成全套尺寸并更新 `bundle.icon`。
 4. **Phase 1 功能**：DuckDB-Wasm 数据层 → Perspective 表格 → Graph Builder →
@@ -323,11 +328,17 @@ badge 结果跑出来并贴回。一键入口 `tools\verify_load.ps1`（起 dev 
 - ✅ **桌面窗口已实测（2026-11-27 21:34）**：`mimic-jmp` PID 25276、标题
   `mimic-JMP`、`Responding=True`、Vite 1420 有 ESTABLISHED 连接。早期
   `os error 5` 是 `%LOCALAPPDATA%` 写入被本机安全策略拒绝，非会话边界，已修复（§6.2）。
-- ⚠️ S1 的 WebView2 变体：探测逻辑已完成并在 Node 侧验证（8 项能力探针，
-  见 §「运行时能力探针」与 §6 第 2 项）；**仅剩 GUI 实测一步**，
-  跑 `tools\verify_load.ps1` 即得结论。S5 联动性能：Node 侧已 GO（§9.4），
-  WebView2 内未复测。
-- ❌ `.mjmp` 只是格式常量占位，未实现 ZIP 读写。
+  **2026-12-05 二次验证通过**：窗口渲染 Phase 1 骨架界面，renderer 进程稳定出现。
+- ✅ **S1 的 Tauri WebView2 变体 —— 已实测通过（2026-12-05，`tools\verify_load.ps1`）**。
+  真实 WebView2 窗口内 8 项能力探针结果：
+  `✓ WebAssembly / ✓ memory64 / ✓ WebGL2 / ✓ bulk-memory / ✓ SIMD / ✓ multi-value`；
+  `✗ SharedArrayBuffer / ✗ crossOriginIsolated`（WebView2 默认关闭跨源隔离，
+  **不影响 S1** —— S5 基准用单线程 DuckDB-Wasm，不依赖 SAB；S1 核心 memory64 已 ✅）。
+  最小 WASM 编译 8.4 ms。`tools\verify_load.ps1` 一键复跑。
+  **前置条件**：需先完成 §6.2 的 Defender 排除 + WebView2 数据目录修复
+  （见 `docs/PHASE1_WEBVIEW2_FIX.md`），否则 renderer 无法 spawn、窗口空白。
+- ✅ **`.mjmp` 容器 —— 已实现（2026-11-28）**：`src/lib/mjmp.ts` 纯 JS ZIP 内核，
+  `test:mjmp` **28/28 通过**（round-trip、路径穿越防护、formatVersion 校验、分析节点/布局还原）。
 - ✅ 可确认：Rust 工具链可用、Cargo.toml 合法、依赖树可解析并已锁定、
   **`cargo check` exit 0**、前端可构建且类型检查通过、Phase 0 回归未受破坏、
   CLA 与许可证门禁仍全绿。
@@ -356,14 +367,15 @@ cargo --config 'source.crates-io.replace-with="rsproxy-sparse"' \
       --config 'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"' \
       --config 'registries.crates-io.protocol="sparse"' fetch
 
-# 桌面运行 —— 必须在交互式桌面会话启动（自动化会话 WebView2 会报 os error 5）
+# 桌面运行 —— 2026-12-05 修复后，普通桌面 PowerShell 即可（含自动化会话也可）
+# 前提：① 管理员运行过 tools\add-defender-exclusion.ps1 加排除；
+#      ② dev.ps1 已把 WebView2 数据目录指到 webview-data\（排除路径内）
 # 方式 A（推荐）：资源管理器双击 tools\start-dev.cmd
-# 方式 B：自己开的桌面 PowerShell 窗口里执行
+# 方式 B：桌面 PowerShell 里执行
 powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1"
 # 仅验证原生构建（不启服务/窗口）：
 powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AI_DEV\mimic-JMP\tools\dev.ps1" -BuildOnly
-# dev.ps1 已把 MSVC 环境、cargo PATH、rsproxy 镜像、离线模式全部处理好；
-# 不要直接 `npm run tauri dev`，会踩 §6.2 的三个坑。
+# 不要直接 `npm run tauri dev`，会踩 §6.2 的三个坑；修复细节见 PHASE1_WEBVIEW2_FIX.md。
 
 # S1 WebView2 变体实测（一键：起 dev -CDP → Playwright 连真实窗口读探针 badge）
 # 需在桌面 PowerShell 里跑（自动起 GUI，S1 结论打印在末尾）：

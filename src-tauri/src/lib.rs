@@ -75,19 +75,14 @@ pub fn run() {
         // `create: false` in tauri.conf.json: build the window here so we can
         // attach a writable WebView2 data directory BEFORE Tauri creates
         // %LOCALAPPDATA%\com.mimicjmp.app (denied on hardened hosts).
-        .setup(|app| {
-            let cfg = app
-                .config()
-                .app
-                .windows
-                .first()
-                .cloned()
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no window config"))?;
-            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?;
-            if let Some(dir) = webview_data_dir() {
-                builder = builder.data_directory(dir);
-            }
-            builder.build()?;
+        .setup(|_app| {
+            // create:true in tauri.conf.json: Tauri creates the window natively,
+            // running the message pump naturally (avoids the WebView2 init deadlock
+            // that occurred when builder.build() was called synchronously in setup()).
+            // The WebView2 data directory is controlled via WEBVIEW2_USER_DATA_FOLDER
+            // (set by tools/dev.ps1 to a Defender-excluded project-local path), which
+            // WebView2 reads BEFORE CreateCoreWebView2EnvironmentWithOptions — no
+            // message loop needed. Do NOT call builder.build() here.
             Ok(())
         })
         .run(tauri::generate_context!())
