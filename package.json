@@ -34,6 +34,8 @@
     "e2e:graphbuilder": "node spike/scripts/e2e_graphbuilder_cdp.mjs",
     "verify:s5": "node spike/scripts/s5_linked_brushing.mjs",
     "r:library": "node spike/scripts/build_r_library.mjs",
+    "r:image": "node spike/scripts/build_r_image.mjs",
+    "probe:webr-browser": "node spike/scripts/probe_webr_browser.mjs",
     "verify:r8": "node spike/scripts/verify_r8_benchmarks.mjs",
     "lock:gen:app": "node spike/scripts/gen_app_deps.mjs",
     "verify:appdeps": "node spike/scripts/gen_app_deps.mjs --check",
