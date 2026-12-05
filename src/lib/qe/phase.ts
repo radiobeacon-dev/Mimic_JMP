@@ -72,11 +72,18 @@ export interface FrozenLimits {
 
 /** 从计量控制图冻结控制限。 */
 export function freezeVariables(chart: ControlChart): FrozenLimits {
+  if (chart.varyingLimits) {
+    throw new Error(
+      '变子组控制图（X̄-R/X̄-S 变限）暂不支持 Phase I/II 定限冻结——' +
+        '冻结限是单一 UCL/LCL，而变限图的限随 nᵢ 变化。' +
+        '等子组化（固定抽样数量）后再用定限图冻结，或改用属性图（已支持变 n 冻结）。',
+    );
+  }
   if (!(chart.centerLine > -Infinity) || !(chart.ucl > chart.lcl)) {
     throw new Error('基期控制图退化（UCL ≤ LCL），无法冻结——请检查基期数据是否全相同');
   }
   return {
-    kind: chart.kind,
+    kind: chart.kind as 'i-mr' | 'xbar-r' | 'xbar-s',
     isAttribute: false,
     centerLine: chart.centerLine,
     ucl: chart.ucl,

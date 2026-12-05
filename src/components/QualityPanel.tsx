@@ -20,9 +20,10 @@ import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 import { type SelectionStore } from '../lib/selection';
 import {
   imrChart, xbarRChart, xbarSChart, movingRangeChart,
+  variableXbarRChart, variableXbarSChart, chartKindLabel,
   capability, sliceSubgroups, type ControlChart,
 } from '../lib/qe/spcCore';
-import { evaluateRules, type RuleSet, type RuleEvaluation } from '../lib/qe/rules';
+import { evaluateRules, evaluateChartRules, type RuleSet, type RuleEvaluation } from '../lib/qe/rules';
 import {
   freezeVariables, applyFrozenVariables, splitBySubgroups,
   frozenLimitsLabel, type FrozenLimits,
@@ -33,12 +34,14 @@ import {
 } from '../lib/qe/msa';
 import { attributeAgreement, kappaGrade, type KappaResult } from '../lib/qe/kappa';
 import { nonParamCapability, type NonParamCapabilityResult } from '../lib/qe/capabilityNonParam';
-import { paretoChart, type ParetoResult } from '../lib/qe/pareto';
+import { paretoChart, paretoFromCategories, type ParetoResult } from '../lib/qe/pareto';
 import { fishbone, DEFAULT_6M, type FishboneResult } from '../lib/qe/fishbone';
 import AttributeSubPanel from './AttributeSubPanel';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
-type ChartKind = 'i-mr' | 'xbar-r' | 'xbar-s';
+type ChartKind = 'i-mr' | 'xbar-r' | 'xbar-s' | 'xbar-r-var' | 'xbar-s-var';
+/** 变子组图（限逐点变化，判异走逐点 z 化，不支持 Phase I/II 冻结） */
+const VARYING_KINDS: ChartKind[] = ['xbar-r-var', 'xbar-s-var'];
 type QeSubTab = 'spc' | 'attr' | 'type1' | 'gagerr' | 'kappa' | 'pareto' | 'fishbone';
 type GageRRMethod = 'anova' | 'average-range';
 
@@ -75,6 +78,9 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [lsl, setLsl] = useState<string>('');
   // Moving Range 窗宽（w=2 默认与 imrChart 等价；w>2 检测更宽时间尺度漂移）
   const [mrWindow, setMrWindow] = useState<number>(2);
+  // 变子组图：子组标识列（同一值的行归为一个子组，各子组行数可不同）
+  const [subgroupCol, setSubgroupCol] = useState<string>('');
+  const [varSubgroups, setVarSubgroups] = useState<number[][]>([]);
   // Phase I/II 定限冻结：frozen=null 为普通模式（限随数据重算）
   const [frozen, setFrozen] = useState<FrozenLimits | null>(null);
   const [basisInput, setBasisInput] = useState<string>('20');
@@ -104,6 +110,8 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   // ── Pareto 图参数 ─────────────────────────────────────────────────
   const [parCatCol, setParCatCol] = useState<string>('');
   const [parCountCol, setParCountCol] = useState<string>('');
+  // 'detail' 直接对明细行分类值计数；'aggregate' 读预聚合的类别+频次列
+  const [parMode, setParMode] = useState<'detail' | 'aggregate'>('detail');
 
   // ── 鱼骨图（因果分析）参数 ────────────────────────────────────────
   const [fbCategories, setFbCategories] = useState<FishboneResult>(() => fishbone());
@@ -118,6 +126,8 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   const [kapRows, setKapRows] = useState<Record<string, unknown>[]>([]);
   // Pareto 聚合行缓存
   const [parRows, setParRows] = useState<Record<string, unknown>[]>([]);
+  // Pareto 明细模式：分类值列表（每行一个）
+  const [parDetail, setParDetail] = useState<string[]>([]);
   // 线性度长格式行缓存
   const [linRows, setLinRows] = useState<Record<string, unknown>[]>([]);
 
@@ -154,6 +164,43 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     })();
     return () => { cancelled = true; };
   }, [table, selectedCol]);
+
+  // 变子组图：拉 (子组标识, 观测值) 并按子组分组。
+  // ORDER BY 子组标识 ⇒ 同子组的行连续；子组内按 rowid 保持录入顺序
+  // （控制图有语义顺序，不能按值排序打乱）。
+  useEffect(() => {
+    if (!VARYING_KINDS.includes(chartKind)) return;
+    if (!subgroupCol || !selectedCol) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ddb = await getBrowserDuckDb();
+        const sql = `SELECT CAST(${quoteIdent(subgroupCol)} AS VARCHAR) AS g, CAST(${quoteIdent(selectedCol)} AS DOUBLE) AS v
+                    FROM ${quoteIdent(table)}
+                    WHERE ${quoteIdent(selectedCol)} IS NOT NULL AND ${quoteIdent(subgroupCol)} IS NOT NULL
+                    ORDER BY g`;
+        const res = materialize(await ddb.conn.query(sql));
+        const groups: number[][] = [];
+        let curKey: string | null = null;
+        let cur: number[] = [];
+        for (const row of res.rows) {
+          const g = String(row.g);
+          const v = Number(row.v);
+          if (!Number.isFinite(v)) continue;
+          if (g !== curKey) {
+            if (cur.length > 0) groups.push(cur);
+            curKey = g;
+            cur = [v];
+          } else cur.push(v);
+        }
+        if (cur.length > 0) groups.push(cur);
+        if (!cancelled) setVarSubgroups(groups);
+      } catch (e) {
+        if (!cancelled) { setError(String(e)); setVarSubgroups([]); }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [chartKind, subgroupCol, selectedCol, table]);
 
   // Gage R&R：当切到该子标签或选择列变化时，拉长格式数据
   useEffect(() => {
@@ -199,9 +246,9 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
     return () => { cancelled = true; };
   }, [subTab, table, kapPartCol, kapApprCol, kapJudgeCol, kapTrialCol]);
 
-  // Pareto：拉类别+频次聚合数据（GROUP BY 类别列，频次列 SUM）
+  // Pareto（预聚合模式）：拉类别+频次聚合数据（GROUP BY 类别列，频次列 SUM）
   useEffect(() => {
-    if (subTab !== 'pareto') return;
+    if (subTab !== 'pareto' || parMode !== 'aggregate') return;
     if (!parCatCol || !parCountCol) return;
     let cancelled = false;
     (async () => {
@@ -218,7 +265,25 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [subTab, table, parCatCol, parCountCol]);
+  }, [subTab, parMode, table, parCatCol, parCountCol]);
+
+  // Pareto（明细模式）：直接拉明细行的分类值，每行一个，由内核计数
+  useEffect(() => {
+    if (subTab !== 'pareto' || parMode !== 'detail') return;
+    if (!parCatCol) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ddb = await getBrowserDuckDb();
+        const sql = `SELECT CAST(${quoteIdent(parCatCol)} AS VARCHAR) AS v FROM ${quoteIdent(table)}`;
+        const res = materialize(await ddb.conn.query(sql));
+        if (!cancelled) setParDetail(res.rows.map((r) => (r.v == null ? '' : String(r.v))));
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [subTab, parMode, table, parCatCol]);
 
   // 线性度：拉参考值列 + 测量列长格式数据（切换到 type1 时）
   useEffect(() => {
@@ -272,6 +337,16 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   };
 
   const chartResult = useMemo(() => {
+    // 变子组图走独立的分组数据（varSubgroups），不吃等间隔的 data
+    if (VARYING_KINDS.includes(chartKind)) {
+      if (varSubgroups.length < 2) return null;
+      try {
+        const chart = chartKind === 'xbar-r-var'
+          ? variableXbarRChart(varSubgroups)
+          : variableXbarSChart(varSubgroups);
+        return { chart, rules: evaluateChartRules(chart, ruleSet), splitIndex: null as number | null };
+      } catch { return null; }
+    }
     if (data.length < 2) return null;
     try {
       if (frozen) {
@@ -302,15 +377,25 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       const rules = evaluateRules(chart.points, chart.centerLine, chart.ucl, chart.lcl, ruleSet);
       return { chart, rules, splitIndex: null as number | null };
     } catch { return null; }
-  }, [data, chartKind, subgroupSize, ruleSet, frozen, mrWindow]);
+  }, [data, chartKind, subgroupSize, ruleSet, frozen, mrWindow, varSubgroups]);
 
   const capResult = useMemo(() => {
-    if (data.length < 2) return null;
     const uslV = usl.trim() !== '' ? Number(usl) : undefined;
     const lslV = lsl.trim() !== '' ? Number(lsl) : undefined;
     if (uslV === undefined && lslV === undefined) return null;
     if ((uslV !== undefined && Number.isNaN(uslV)) || (lslV !== undefined && Number.isNaN(lslV))) return null;
     try {
+      if (VARYING_KINDS.includes(chartKind)) {
+        // 变子组图：能力用分组后的全部观测，组内 σ 用变限图的 σ̂（rbar / pooled 口径）
+        if (varSubgroups.length < 2) return null;
+        const flat = varSubgroups.flat();
+        if (flat.length < 2) return null;
+        const chart = chartKind === 'xbar-r-var'
+          ? variableXbarRChart(varSubgroups)
+          : variableXbarSChart(varSubgroups);
+        return capability(flat, { usl: uslV, lsl: lslV }, chart.sigmaWithin);
+      }
+      if (data.length < 2) return null;
       // Phase II 模式：对后段数据算能力，组内 σ 用冻结值（合同口径）
       const src = frozen ? data.slice(frozen.subgroupSize === 1
         ? frozen.basisSubgroups
@@ -322,7 +407,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       const sigmaW = frozen ? frozen.sigmaWithin : chart.sigmaWithin;
       return capability(src, { usl: uslV, lsl: lslV }, sigmaW);
     } catch { return null; }
-  }, [data, usl, lsl, chartKind, subgroupSize, frozen]);
+  }, [data, usl, lsl, chartKind, subgroupSize, frozen, varSubgroups]);
 
   const type1Result = useMemo(() => {
     if (data.length < 10) return null;
@@ -397,8 +482,12 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
 
   // ── Pareto 图 ─────────────────────────────────────────────────────
   const paretoResult = useMemo(() => {
-    if (parRows.length < 1) return null;
     try {
+      if (parMode === 'detail') {
+        if (parDetail.length < 1) return null;
+        return paretoFromCategories(parDetail);
+      }
+      if (parRows.length < 1) return null;
       const cats: string[] = [];
       const counts: number[] = [];
       for (const r of parRows) {
@@ -408,7 +497,7 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
       if (cats.length < 1) return null;
       return paretoChart(cats, counts);
     } catch { return null; }
-  }, [parRows]);
+  }, [parMode, parRows, parDetail]);
 
   const numCols = cols.filter((c) => NUMERIC.test(c.type));
 
@@ -446,12 +535,22 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
                   {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
                 </select>
                 <label className="demo-label">图类型</label>
-                <select className="tbl-name" value={chartKind} onChange={(e) => setChartKind(e.target.value as ChartKind)} style={{ width: 100 }}>
+                <select className="tbl-name" value={chartKind} onChange={(e) => setChartKind(e.target.value as ChartKind)} style={{ width: 110 }}>
                   <option value="i-mr">I-MR</option>
                   <option value="xbar-r">X̄-R</option>
                   <option value="xbar-s">X̄-S</option>
+                  <option value="xbar-r-var">X̄-R 变子组</option>
+                  <option value="xbar-s-var">X̄-S 变子组</option>
                 </select>
-                {chartKind !== 'i-mr' && (
+                {VARYING_KINDS.includes(chartKind) ? (
+                  <>
+                    <label className="demo-label">子组列</label>
+                    <select className="tbl-name" value={subgroupCol} onChange={(e) => setSubgroupCol(e.target.value)} style={{ width: 120 }}>
+                      <option value="">（选择分组列）</option>
+                      {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                    </select>
+                  </>
+                ) : chartKind !== 'i-mr' && (
                   <>
                     <label className="demo-label">子组 n</label>
                     <select className="tbl-name" value={subgroupSize} onChange={(e) => setSubgroupSize(Number(e.target.value))} style={{ width: 60 }}>
@@ -492,32 +591,42 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
                 </p>
               )}
 
-              {/* Phase I/II 定限冻结 */}
-              <div className="demo-controls">
-                <label className="demo-label">定限基期</label>
-                <input
-                  className="tbl-name" value={basisInput}
-                  onChange={(e) => setBasisInput(e.target.value)}
-                  placeholder={chartKind === 'i-mr' ? '基期观测数' : '基期子组数'}
-                  style={{ width: 100 }} disabled={frozen !== null}
-                />
-                {!frozen ? (
-                  <button className="seg" onClick={handleFreeze} disabled={maxBasisSubgroups < 2}>
-                    冻结控制限（Phase II）
-                  </button>
-                ) : (
-                  <>
-                    <span className="badge ok">{frozenLimitsLabel(frozen)}</span>
-                    <button className="seg" onClick={() => { setFrozen(null); setFreezeMsg(null); }}>解除冻结</button>
-                  </>
-                )}
-              </div>
+              {/* Phase I/II 定限冻结（变子组图不支持） */}
+              {!VARYING_KINDS.includes(chartKind) && (
+                <div className="demo-controls">
+                  <label className="demo-label">定限基期</label>
+                  <input
+                    className="tbl-name" value={basisInput}
+                    onChange={(e) => setBasisInput(e.target.value)}
+                    placeholder={chartKind === 'i-mr' ? '基期观测数' : '基期子组数'}
+                    style={{ width: 100 }} disabled={frozen !== null}
+                  />
+                  {!frozen ? (
+                    <button className="seg" onClick={handleFreeze} disabled={maxBasisSubgroups < 2}>
+                      冻结控制限（Phase II）
+                    </button>
+                  ) : (
+                    <>
+                      <span className="badge ok">{frozenLimitsLabel(frozen)}</span>
+                      <button className="seg" onClick={() => { setFrozen(null); setFreezeMsg(null); }}>解除冻结</button>
+                    </>
+                  )}
+                </div>
+              )}
               {freezeMsg && <p className="error" style={{ margin: '2px 0' }}>{freezeMsg}</p>}
-              <p className="hint" style={{ marginTop: 4, fontSize: 11 }}>
-                {frozen
-                  ? `Phase II 模式：仅监控第 ${frozen.basisSubgroups + 1} 个${chartKind === 'i-mr' ? '观测' : '子组'}起的数据，控制限固定为基期值（不随新数据重算）。`
-                  : `Phase I：以上方前 N 个${chartKind === 'i-mr' ? '观测' : '子组'}为稳定基期建立并冻结控制限，随后监控后续数据（当前最多可取 ${Math.max(0, maxBasisSubgroups)} 个）。图类型或子组大小改变会自动解除冻结。`}
-              </p>
+              {VARYING_KINDS.includes(chartKind) ? (
+                <p className="hint" style={{ marginTop: 4, fontSize: 11 }}>
+                  变子组图：每个「子组列」取值是一个子组，各子组行数可不同。控制限随 nᵢ 逐点变化（阶梯线），
+                  判异在逐点标准化 z 空间进行。σ̂ 口径：X̄-R 用 Rbar 法、X̄-S 用合并标准差法（对齐 Minitab 默认）。
+                  暂不支持 Phase I/II 定限冻结（冻结限是单一 UCL/LCL，无法携带逐点限）。
+                </p>
+              ) : (
+                <p className="hint" style={{ marginTop: 4, fontSize: 11 }}>
+                  {frozen
+                    ? `Phase II 模式：仅监控第 ${frozen.basisSubgroups + 1} 个${chartKind === 'i-mr' ? '观测' : '子组'}起的数据，控制限固定为基期值（不随新数据重算）。`
+                    : `Phase I：以上方前 N 个${chartKind === 'i-mr' ? '观测' : '子组'}为稳定基期建立并冻结控制限，随后监控后续数据（当前最多可取 ${Math.max(0, maxBasisSubgroups)} 个）。图类型或子组大小改变会自动解除冻结。`}
+                </p>
+              )}
 
               {chartResult && <ControlChartView chart={chartResult.chart} rules={chartResult.rules} frozen={frozen !== null} />}
               {capResult && <CapabilityView cap={capResult} />}
@@ -675,25 +784,48 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
           {subTab === 'pareto' && (
             <>
               <div className="demo-controls">
+                <label className="demo-label">数据方式</label>
+                <button
+                  className={`seg ${parMode === 'detail' ? 'active' : ''}`}
+                  data-qe-par-mode="detail"
+                  onClick={() => setParMode('detail')}
+                  title="每行一个缺陷类别，直接计数"
+                >明细计数</button>
+                <button
+                  className={`seg ${parMode === 'aggregate' ? 'active' : ''}`}
+                  data-qe-par-mode="aggregate"
+                  onClick={() => setParMode('aggregate')}
+                  title="已有类别列 + 频次列（预聚合表）"
+                >预聚合</button>
                 <label className="demo-label">类别列</label>
                 <select className="tbl-name" value={parCatCol} onChange={(e) => setParCatCol(e.target.value)} style={{ width: 120 }}>
                   <option value="">— 选择 —</option>
                   {cols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
                 </select>
-                <label className="demo-label">频次列</label>
-                <select className="tbl-name" value={parCountCol} onChange={(e) => setParCountCol(e.target.value)} style={{ width: 120 }}>
-                  <option value="">— 选择 —</option>
-                  {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
-                </select>
+                {parMode === 'aggregate' && (
+                  <>
+                    <label className="demo-label">频次列</label>
+                    <select className="tbl-name" value={parCountCol} onChange={(e) => setParCountCol(e.target.value)} style={{ width: 120 }}>
+                      <option value="">— 选择 —</option>
+                      {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
+                    </select>
+                  </>
+                )}
               </div>
               <p className="hint" style={{ marginTop: 4 }}>
-                Pareto 图：按类别聚合频次，降序排列并叠加累计百分比折线。
-                红色虚线为 80% 参考线，标记「关键少数」类别。
+                {parMode === 'detail'
+                  ? 'Pareto 图（明细计数）：每一行是一个缺陷记录，按类别列的值直接计数；空值归入「（缺失）」类。'
+                  : 'Pareto 图（预聚合）：按类别列 GROUP BY、频次列求和，类别大小写敏感。'}
+                降序排列并叠加累计百分比折线，红色虚线为 80% 参考线，标记「关键少数」类别。
               </p>
               {paretoResult ? (
                 <ParetoView p={paretoResult} />
               ) : (
-                <p className="hint">请选择类别列 + 频次列（频次为非负整数，总频次 &gt; 0）。</p>
+                <p className="hint">
+                  {parMode === 'detail'
+                    ? '请选择类别列（每行一个缺陷类别值）。'
+                    : '请选择类别列 + 频次列（频次为非负整数，总频次 > 0）。'}
+                </p>
               )}
             </>
           )}
@@ -733,16 +865,43 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
 function ControlChartView({ chart, rules, frozen = false }: { chart: ControlChart; rules: RuleEvaluation; frozen?: boolean }) {
   const flagged = new Set(rules.flaggedIndices);
   const nPoints = chart.points.length;
+  const varying = chart.varyingLimits === true;
   const W = 680, H = 200, PAD_L = 60, PAD_R = 20, PAD_T = 20, PAD_B = 30;
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
   const allVals = chart.points.map(p => p.value);
-  const vMin = Math.min(...allVals, chart.lcl, chart.ucl);
-  const vMax = Math.max(...allVals, chart.lcl, chart.ucl);
+  // 变限图坐标要包住逐点限，否则会画出画布外
+  const vMin = varying
+    ? Math.min(...allVals, ...chart.points.map(p => p.lcl ?? chart.lcl))
+    : Math.min(...allVals, chart.lcl, chart.ucl);
+  const vMax = varying
+    ? Math.max(...allVals, ...chart.points.map(p => p.ucl ?? chart.ucl))
+    : Math.max(...allVals, chart.lcl, chart.ucl);
   const vRange = vMax - vMin || 1;
   const xOf = (i: number) => PAD_L + (i / Math.max(1, nPoints - 1)) * plotW;
   const yOf = (v: number) => PAD_T + plotH - ((v - vMin) / vRange) * plotH;
   const pathD = chart.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ');
+
+  // 阶梯限折线：相邻点限不同才画竖直跳变（Minitab 风格），相同则连续水平线
+  const stepPath = (get: (i: number) => number): string => {
+    let d = '';
+    for (let i = 0; i < nPoints; i++) {
+      const x = xOf(i), y = yOf(get(i));
+      if (i === 0) { d += `M${x.toFixed(1)},${y.toFixed(1)}`; continue; }
+      const prevY = yOf(get(i - 1));
+      if (Math.abs(prevY - y) > 0.3) {
+        const mid = ((xOf(i - 1) + x) / 2).toFixed(1);
+        d += ` L${mid},${prevY.toFixed(1)} L${mid},${y.toFixed(1)}`;
+      }
+      d += ` L${x.toFixed(1)},${y.toFixed(1)}`;
+    }
+    return d;
+  };
+  const ucls = chart.points.map(p => p.ucl ?? chart.ucl);
+  const lcls = chart.points.map(p => p.lcl ?? chart.lcl);
+  const limitLabel = (arr: number[]) =>
+    Math.min(...arr) === Math.max(...arr) ? arr[0].toFixed(3) : `${Math.min(...arr).toFixed(3)}–${Math.max(...arr).toFixed(3)}`;
+
   const verdictLabel = rules.stable ? '受控' : `不受控（${rules.violations.length} 违规）`;
   const verdictCls = rules.stable ? 'badge ok' : 'badge warn';
 
@@ -750,24 +909,44 @@ function ControlChartView({ chart, rules, frozen = false }: { chart: ControlChar
     <div>
       <div className="demo-controls" style={{ marginTop: 12 }}>
         <span className={verdictCls}>{verdictLabel}</span>
+        <span className="badge" style={{ background: '#232c3d', color: '#a9bbd4' }}>{chartKindLabel(chart.kind)}</span>
         {frozen && <span className="badge" style={{ background: '#2b3b55', color: '#9fc3ee' }}>冻结限 · Phase II</span>}
+        {varying && (
+          <span className="badge" style={{ background: '#2b3b55', color: '#9fc3ee' }}>
+            变子组 · n={Math.min(...(chart.subgroupSizes ?? [0]))}–{Math.max(...(chart.subgroupSizes ?? [0]))}（n̄={chart.subgroupSize.toFixed(2)}）
+          </span>
+        )}
         <span className="demo-label">CL={chart.centerLine.toFixed(3)}</span>
-        <span className="demo-label">UCL={chart.ucl.toFixed(3)}</span>
-        <span className="demo-label">LCL={chart.lcl.toFixed(3)}</span>
+        <span className="demo-label">UCL={varying ? limitLabel(ucls) : chart.ucl.toFixed(3)}</span>
+        <span className="demo-label">LCL={varying ? limitLabel(lcls) : chart.lcl.toFixed(3)}</span>
         <span className="demo-label">N={nPoints}</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
-        {[chart.centerLine, chart.ucl, chart.lcl].map((v, i) => (
-          <g key={i}>
-            <line x1={PAD_L} x2={W - PAD_R} y1={yOf(v)} y2={yOf(v)} stroke={i === 0 ? '#4a90d9' : '#ff6b6b'} strokeDasharray={i === 0 ? '' : '4,3'} strokeWidth={1} />
-            <text x={W - PAD_R + 2} y={yOf(v) + 3} fill="#8292aa" fontSize={9}>{v.toFixed(2)}</text>
-          </g>
-        ))}
+        {varying ? (
+          <>
+            <line x1={PAD_L} x2={W - PAD_R} y1={yOf(chart.centerLine)} y2={yOf(chart.centerLine)} stroke="#4a90d9" strokeWidth={1} />
+            <path d={stepPath((i) => ucls[i])} fill="none" stroke="#ff6b6b" strokeWidth={1} strokeDasharray="4,3" />
+            <path d={stepPath((i) => lcls[i])} fill="none" stroke="#ff6b6b" strokeWidth={1} strokeDasharray="4,3" />
+            <text x={W - PAD_R + 2} y={yOf(chart.centerLine) + 3} fill="#8292aa" fontSize={9}>{chart.centerLine.toFixed(2)}</text>
+          </>
+        ) : (
+          [chart.centerLine, chart.ucl, chart.lcl].map((v, i) => (
+            <g key={i}>
+              <line x1={PAD_L} x2={W - PAD_R} y1={yOf(v)} y2={yOf(v)} stroke={i === 0 ? '#4a90d9' : '#ff6b6b'} strokeDasharray={i === 0 ? '' : '4,3'} strokeWidth={1} />
+              <text x={W - PAD_R + 2} y={yOf(v) + 3} fill="#8292aa" fontSize={9}>{v.toFixed(2)}</text>
+            </g>
+          ))
+        )}
         <path d={pathD} fill="none" stroke="#5ea5e6" strokeWidth={1.2} />
         {chart.points.map((p, i) => (
           <circle key={i} cx={xOf(i)} cy={yOf(p.value)} r={flagged.has(i) ? 4 : 2.5} fill={flagged.has(i) ? '#ff4d4d' : '#5ea5e6'} stroke={flagged.has(i) ? '#ffaaaa' : 'none'} strokeWidth={flagged.has(i) ? 1 : 0} />
         ))}
       </svg>
+      {chart.warnings && chart.warnings.length > 0 && (
+        <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+          {chart.warnings.map((w, i) => (<li key={i} className="hint" style={{ fontSize: 11 }}>{w}</li>))}
+        </ul>
+      )}
       {rules.violations.length > 0 && (
         <table className="stats-table" style={{ marginTop: 8 }}>
           <thead><tr><th>规则</th><th>名称</th><th>方向</th><th>受影响点</th><th>说明</th></tr></thead>

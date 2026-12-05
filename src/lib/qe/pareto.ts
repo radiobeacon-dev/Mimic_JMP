@@ -95,3 +95,44 @@ export function paretoChart(categories: string[], counts: number[]): ParetoResul
     vitalFewCumPercent: items[vitalFewIndex].cumulativePercent,
   };
 }
+
+/**
+ * 直接对**明细行的分类值**计数后构建 Pareto（免预聚合）。
+ *
+ * 为什么需要：真实质检数据通常是「一行一个缺陷」的明细表（缺陷代码 / 不良模式 /
+ * 工站名），而不是已经 GROUP BY 好的频次表。要求用户先在数据表里做聚合，
+ * 等于把工具最常用的一步推回给用户手工完成。
+ *
+ * 计数语义：
+ *  · 按值**原样**分组（不做 trim / 大小写折叠——「裂纹」与「裂纹 」是两类，
+ *    静默合并会掩盖数据录入问题；需要清洗请先用数据清理面板）；
+ *  · `null` / `undefined` / 空串归入 `missingLabel`（默认「（缺失）」），
+ *    与已有同名类别合并；整体传空数组抛错；
+ *  · 数值分类值转字符串（`1` 与 `'1'` 同类）。
+ *
+ * 后续排序 / 累计百分比 / 80% 关键少数与 `paretoChart` 完全一致（直接复用）。
+ *
+ * @param values       明细分类值（每行一个观测/缺陷）
+ * @param missingLabel 缺失类别名，默认「（缺失）」；传 `null` 则丢弃缺失行
+ */
+export function paretoFromCategories(
+  values: (string | number | boolean | null | undefined)[],
+  missingLabel: string | null = '（缺失）',
+): ParetoResult {
+  if (!Array.isArray(values)) throw new Error('paretoFromCategories 需要数组');
+  const counts = new Map<string, number>();
+  let missing = 0;
+  for (const v of values) {
+    const isMissing = v === null || v === undefined || v === '';
+    if (isMissing) {
+      if (missingLabel === null) continue;
+      missing++;
+      continue;
+    }
+    const key = String(v);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  if (missing > 0 && missingLabel !== null) counts.set(missingLabel, missing);
+  if (counts.size === 0) throw new Error('Pareto 明细计数为空：没有可用类别（全部缺失？）');
+  return paretoChart([...counts.keys()], [...counts.values()]);
+}

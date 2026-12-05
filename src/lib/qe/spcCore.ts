@@ -293,12 +293,45 @@ export function sampleSd(xs: number[]): number {
 // 控制图
 // ---------------------------------------------------------------------------
 
+/**
+ * 控制图上的一个点。
+ *
+ * 定限图（等子组）三个限字段省略，读全局 `ControlChart.centerLine/ucl/lcl`；
+ * **变限图**（变子组大小、变样本量）逐点携带自己的限——限随 nᵢ 变化，
+ * 画成阶梯线，判异必须走 `rules.ts` 的 `evaluateRulesVariableLimits`（逐点 z 化）。
+ */
+export interface ControlPoint {
+  value: number;
+  index: number;
+  centerLine?: number;
+  ucl?: number;
+  lcl?: number;
+}
+
+/**
+ * 组内 σ 的估计方法（Minitab「Estimate σ」三选项，变子组时口径必须显式声明）。
+ *  · `rbar`   —— σ̂ = (1/k)·Σ rᵢ/d2(nᵢ)（子组极差的无偏估计平均，Minitab X̄-R 默认）
+ *  · `sbar`   —— σ̂ = (1/k)·Σ sᵢ/c4(nᵢ)
+ *  · `pooled` —— σ̂ = Sp/c4(df+1)，Sp = √[Σ(nᵢ−1)sᵢ² / Σ(nᵢ−1)]（自由度加权合并标准差，
+ *                Minitab X̄-S 默认；df = Σ(nᵢ−1)）
+ */
+export type SigmaMethod = 'rbar' | 'sbar' | 'pooled';
+
+/** 图类型中文名（UI / 报告用）。 */
+export function chartKindLabel(kind: ControlChart['kind']): string {
+  if (kind === 'xbar-r') return 'X̄-R（等子组）';
+  if (kind === 'xbar-s') return 'X̄-S（等子组）';
+  if (kind === 'i-mr') return 'I-MR（单值）';
+  if (kind === 'xbar-r-var') return 'X̄-R（变子组）';
+  return 'X̄-S（变子组）';
+}
+
 /** 一张控制图（中心线 + 上下控制限 + 画出的点）。 */
 export interface ControlChart {
   /** 图类型 */
-  kind: 'xbar-r' | 'xbar-s' | 'i-mr';
+  kind: 'xbar-r' | 'xbar-s' | 'i-mr' | 'xbar-r-var' | 'xbar-s-var';
   /** 点：每个子组（或个体）一个 */
-  points: { value: number; index: number }[];
+  points: ControlPoint[];
   centerLine: number;
   ucl: number;
   lcl: number;
@@ -306,10 +339,24 @@ export interface ControlChart {
   sigmaPoint: number;
   /** 组内 σ 估计（R̄/d2 或 S̄/c4 或 MR̄/d2）；无子组离散图时为 null */
   sigmaWithin: number | null;
-  /** 子组大小（I-MR 为 1） */
+  /**
+   * 子组大小。定限图为公共 n（I-MR 为 1）；
+   * **变限图为平均子组大小 n̄（可能非整数）**——精确的逐子组 n 见 `subgroupSizes`。
+   */
   subgroupSize: number;
   /** 配套的离散图（R/S/MR），属性图才有 */
   dispersion?: ControlChart;
+  /** 变限图：逐子组大小（与 points 等长）；定限图省略 */
+  subgroupSizes?: number[];
+  /**
+   * 变限图标记。true ⇒ 全局 ucl/lcl 只是「n̄ 参考限」（供坐标轴取值/概览显示），
+   * 真实限在 `points[i].ucl/lcl`，判异须用 `evaluateRulesVariableLimits`。
+   */
+  varyingLimits?: boolean;
+  /** 变限图：组内 σ 的估计方法；定限图省略 */
+  sigmaMethod?: SigmaMethod;
+  /** 人读提示（样本量不足、nᵢ 超出推荐范围等）；无提示时省略 */
+  warnings?: string[];
 }
 
 /** X̄-R 图（子组 2≤n≤8 时首选）。 */
@@ -479,6 +526,294 @@ export function movingRangeChart(values: number[], w = 2): ControlChart {
       sigmaWithin,
       subgroupSize: 1,
     },
+  };
+}
+
+/**
+// ---------------------------------------------------------------------------
+// 变子组大小计量控制图（X̄-R / X̄-S 变限）
+// ---------------------------------------------------------------------------
+
+/**
+ * 合并标准差 Sp = √[Σ(nᵢ−1)sᵢ² / Σ(nᵢ−1)]（自由度加权，各子组自己的方差）。
+ * 与「子组标准差的简单平均 S̄」不同：Sp 给大子组更高权重，是 Minitab 的默认口径。
+ * 返回 Sp 与自由度 df = Σ(nᵢ−1)（无偏常量 c4 按 df+1 取）。
+ */
+export function pooledSd(subgroups: number[][]): { sp: number; df: number } {
+  if (subgroups.length === 0) throw new Error('合并标准差至少需要 1 个子组');
+  let ss = 0;
+  let df = 0;
+  for (const sg of subgroups) {
+    if (sg.length < 2) throw new Error('合并标准差要求每个子组至少 2 个观测');
+    const m = mean(sg);
+    let s = 0;
+    for (const x of sg) s += (x - m) * (x - m);
+    ss += s;
+    df += sg.length - 1;
+  }
+  if (df < 1) throw new Error('合并标准差自由度不足（df < 1）');
+  return { sp: Math.sqrt(ss / df), df };
+}
+
+/** 变子组图的公共校验结果。 */
+interface VaryingSubgroupCheck {
+  k: number;
+  sizes: number[];
+  nMin: number;
+  nMax: number;
+  nbar: number;
+}
+
+/**
+ * 变子组图的「n̄ 参考常数」：全局 ucl/lcl 只是概览值，须把可能非整数的 n̄
+ * 收拢到常数表内（clamp 2..25 后四舍五入）。真实限逐点在 `points[i]`，
+ * 逐点一律用精确的整数 nᵢ，不受此函数影响。
+ */
+export function refChartConstants(nbar: number): ChartConstants {
+  const n = Math.min(25, Math.max(2, Math.round(nbar)));
+  return chartConstants(n);
+}
+
+/** 校验变子组输入并返回汇总信息（各子组 ≥2、k ≥2、n ∈ 2..25）。 */
+function checkVaryingSubgroups(subgroups: number[][]): VaryingSubgroupCheck {
+  const k = subgroups.length;
+  if (k < 2) throw new Error('变子组控制图至少需要 2 个子组');
+  const sizes: number[] = [];
+  let total = 0;
+  for (let i = 0; i < k; i++) {
+    const n = subgroups[i].length;
+    if (!Number.isInteger(n) || n < 2) {
+      throw new Error(`第 ${i + 1} 个子组至少需要 2 个观测，got ${n}`);
+    }
+    if (n > 25) {
+      throw new Error(`第 ${i + 1} 个子组大小 ${n} 超出控制图常数表范围（2..25）`);
+    }
+    sizes.push(n);
+    total += n;
+  }
+  const nMin = Math.min(...sizes);
+  const nMax = Math.max(...sizes);
+  return { k, sizes, nMin, nMax, nbar: total / k };
+}
+
+/** 变子组图的人读提示。 */
+function varyingWarnings(sizes: number[], nMin: number, nMax: number, nbar: number): string[] {
+  const w: string[] = [];
+  const k = sizes.length;
+  if (k < 20) w.push(`子组数 k=${k} < 20：控制限估计稳定性不足（AIAG 建议 ≥20，最好 25）`);
+  // 逐子组样本量偏小时，正态假设与 R/S 估计效率都会下降
+  if (sizes.some((n) => n < 3)) w.push('存在 nᵢ=2 的子组：该点极差/标准差估计效率低，判异需谨慎');
+  if (nMax > nMin * 2) {
+    w.push(`子组大小极差较大（n=${nMin}..${nMax}，n̄=${nbar.toFixed(2)}）：控制限阶梯跨度大，建议核查抽样是否合理`);
+  }
+  return w;
+}
+
+/**
+ * X̄-R 图（**变子组大小**，逐点控制限）。
+ *
+ * 口径严格对齐 Minitab《Methods and formulas for Xbar-R Chart》：
+ *   · 组内 σ̂ 默认 Rbar 法：σ̂ = (1/k)·Σ rᵢ/d2(nᵢ)（每子组极差各自除以自己的 d2，再平均）。
+ *     等子组时化简为 R̄/d2(n) ⇒ 与 `xbarRChart` **逐位一致**（单测断言）。
+ *   · X̄ 图逐点限：CL = X̿（ grand mean 加权 = Σnᵢx̄ᵢ/Σnᵢ）；
+ *     UCL/LCL = X̿ ± 3·σ̂/√nᵢ（等价于 X̿ ± A2(nᵢ)·σ̂·d2(nᵢ)）。
+ *   · R 图逐点限：CLᵢ = σ̂·d2(nᵢ)；UCLᵢ = σ̂·[d2(nᵢ)+3d3(nᵢ)]；
+ *     LCLᵢ = max(0, σ̂·[d2(nᵢ)−3d3(nᵢ)])。
+ *
+ * 为什么不用单一 R̄：nᵢ 不同时「极差」量纲随 nᵢ 变化（n 越大极差天然越大），
+ * 用统一 R̄ 定限会让大子组的限偏松、小子组的限偏紧——必须逐点用各自的 d2(nᵢ)。
+ *
+ * @param subgroups   各子组观测（长度可不同，每个 ≥2，n ≤ 25）
+ * @param sigmaMethod 组内 σ 估计法（默认 `rbar`；可选 `sbar` / `pooled`）
+ */
+export function variableXbarRChart(
+  subgroups: number[][],
+  sigmaMethod: SigmaMethod = 'rbar',
+): ControlChart {
+  const { k, sizes, nMin, nMax, nbar } = checkVaryingSubgroups(subgroups);
+  const ranges = subgroups.map((sg) => Math.max(...sg) - Math.min(...sg));
+  const meansArr = subgroups.map(mean);
+  const totalN = sizes.reduce((a, b) => a + b, 0);
+  // 观测数加权的总均值（子组不等大时 ≠ 子组均值的简单平均）
+  const xDoubleBar = subgroups.reduce((a, sg) => a + sg.reduce((s, x) => s + x, 0), 0) / totalN;
+
+  let sigmaWithin: number;
+  if (sigmaMethod === 'rbar') {
+    sigmaWithin = ranges.reduce((a, r, i) => a + r / chartConstants(sizes[i]).d2, 0) / k;
+  } else if (sigmaMethod === 'sbar') {
+    sigmaWithin = subgroups.reduce(
+      (a, sg, i) => a + sampleSd(sg) / chartConstants(sizes[i]).c4, 0,
+    ) / k;
+  } else {
+    const { sp, df } = pooledSd(subgroups);
+    sigmaWithin = sp / c4Exact(df + 1);
+  }
+  if (!(sigmaWithin > 0)) {
+    throw new Error(`组内 σ 估计为 ${sigmaWithin}：数据无变异或全为常数，无法定限`);
+  }
+
+  const points: ControlPoint[] = meansArr.map((v, i) => {
+    const sigmaI = sigmaWithin / Math.sqrt(sizes[i]);
+    return {
+      value: v,
+      index: i,
+      centerLine: xDoubleBar,
+      ucl: xDoubleBar + 3 * sigmaI,
+      lcl: xDoubleBar - 3 * sigmaI,
+    };
+  });
+
+  const dispPoints: ControlPoint[] = ranges.map((v, i) => {
+    const c = chartConstants(sizes[i]);
+    return {
+      value: v,
+      index: i,
+      centerLine: sigmaWithin * c.d2,
+      ucl: sigmaWithin * (c.d2 + 3 * c.d3),
+      lcl: Math.max(0, sigmaWithin * (c.d2 - 3 * c.d3)),
+    };
+  });
+
+  // n̄ 参考限（仅用于坐标轴与概览；真实限逐点在 points 内）
+  const sigmaRef = sigmaWithin / Math.sqrt(nbar);
+  const warnings = varyingWarnings(sizes, nMin, nMax, nbar);
+  if (nMax > 8) {
+    warnings.push(`最大子组 n=${nMax} > 8：子组较大时极差估计效率下降，建议改用 X̄-S（变子组）`);
+  }
+
+  return {
+    kind: 'xbar-r-var',
+    points,
+    centerLine: xDoubleBar,
+    ucl: xDoubleBar + 3 * sigmaRef,
+    lcl: xDoubleBar - 3 * sigmaRef,
+    sigmaPoint: sigmaRef,
+    sigmaWithin,
+    subgroupSize: nbar,
+    subgroupSizes: sizes,
+    varyingLimits: true,
+    sigmaMethod,
+    dispersion: {
+      kind: 'xbar-r-var',
+      points: dispPoints,
+      centerLine: sigmaWithin * refChartConstants(nbar).d2,
+      ucl: sigmaWithin * (refChartConstants(nbar).d2 + 3 * refChartConstants(nbar).d3),
+      lcl: 0,
+      sigmaPoint: sigmaWithin * refChartConstants(nbar).d3,
+      sigmaWithin,
+      subgroupSize: nbar,
+      subgroupSizes: sizes,
+      varyingLimits: true,
+      sigmaMethod,
+    },
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+/**
+ * X̄-S 图（**变子组大小**，逐点控制限）。
+ *
+ * 口径对齐 Minitab《Methods and formulas for Xbar-S Chart》：
+ *   · 组内 σ̂ 默认**合并标准差 + 无偏常量**：σ̂ = Sp / c4(df+1)，df = Σ(nᵢ−1)。
+ *   · X̄ 图逐点限同 `variableXbarRChart`（σ̂/√nᵢ）。
+ *   · S 图逐点限：CL = σ̂（估计的过程标准差，非 S̄）；
+ *     UCLᵢ = σ̂·[c4(nᵢ)+3·√(1−c4(nᵢ)²)]；
+ *     LCLᵢ = max(0, σ̂·[c4(nᵢ)−3·√(1−c4(nᵢ)²)])。
+ *
+ * 等子组时与 `xbarSChart` **不逐位相等**，这是口径差异而非 bug：
+ * `xbarSChart` 用 Sbar 法（σ̂ = S̄/c4(n)，S̄ = 子组 s 的算术平均），
+ * 而 pooled 法用 Sp = √[(1/k)Σsᵢ²]（子组 s 的**均方根**，恒 ≥ S̄）再除 c4(df+1)，
+ * df=k(n−1) 远大于 n ⇒ c4(df+1) 更接近 1。两者都是 σ 的合法无偏估计，
+ * Minitab 在 X̄-S 上默认 pooled、X̄-R 上默认 Rbar，故本函数据此默认。
+ * 想让两条代码路径逐位一致，调用 `variableXbarSChart(sgs, 'sbar')`（单测断言退化一致）。
+ *
+ * @param subgroups   各子组观测（长度可不同，每个 ≥2，n ≤ 25）
+ * @param sigmaMethod 组内 σ 估计法（默认 `pooled`；可选 `sbar` / `rbar`）
+ */
+export function variableXbarSChart(
+  subgroups: number[][],
+  sigmaMethod: SigmaMethod = 'pooled',
+): ControlChart {
+  const { k, sizes, nMin, nMax, nbar } = checkVaryingSubgroups(subgroups);
+  const sds = subgroups.map(sampleSd);
+  const totalN = sizes.reduce((a, b) => a + b, 0);
+  const xDoubleBar = subgroups.reduce((a, sg) => a + sg.reduce((s, x) => s + x, 0), 0) / totalN;
+
+  let sigmaWithin: number;
+  if (sigmaMethod === 'pooled') {
+    const { sp, df } = pooledSd(subgroups);
+    sigmaWithin = sp / c4Exact(df + 1);
+  } else if (sigmaMethod === 'sbar') {
+    sigmaWithin = subgroups.reduce(
+      (a, sg, i) => a + sampleSd(sg) / chartConstants(sizes[i]).c4, 0,
+    ) / k;
+  } else {
+    const ranges = subgroups.map((sg) => Math.max(...sg) - Math.min(...sg));
+    sigmaWithin = ranges.reduce((a, r, i) => a + r / chartConstants(sizes[i]).d2, 0) / k;
+  }
+  if (!(sigmaWithin > 0)) {
+    throw new Error(`组内 σ 估计为 ${sigmaWithin}：数据无变异或全为常数，无法定限`);
+  }
+
+  const points: ControlPoint[] = subgroups.map((sg, i) => {
+    const sigmaI = sigmaWithin / Math.sqrt(sizes[i]);
+    return {
+      value: mean(sg),
+      index: i,
+      centerLine: xDoubleBar,
+      ucl: xDoubleBar + 3 * sigmaI,
+      lcl: xDoubleBar - 3 * sigmaI,
+    };
+  });
+
+  const dispPoints: ControlPoint[] = sds.map((v, i) => {
+    const c4i = chartConstants(sizes[i]).c4;
+    // c5(n) = √(1 − c4(n)²)：S/σ 的标准差（Minitab 无偏常量 c5）
+    const c5i = Math.sqrt(Math.max(0, 1 - c4i * c4i));
+    return {
+      value: v,
+      index: i,
+      // S 图逐点中心线 = σ̂·c4(nᵢ)（等 n 时化简为 S̄，与 xbarSChart 的 B3/B4 形式一致）
+      centerLine: sigmaWithin * c4i,
+      ucl: sigmaWithin * (c4i + 3 * c5i),
+      lcl: Math.max(0, sigmaWithin * (c4i - 3 * c5i)),
+    };
+  });
+
+  const sigmaRef = sigmaWithin / Math.sqrt(nbar);
+  const c4Ref = refChartConstants(nbar).c4;
+  const rootRef = Math.sqrt(Math.max(0, 1 - c4Ref * c4Ref));
+  const warnings = varyingWarnings(sizes, nMin, nMax, nbar);
+  if (nMin < 3) {
+    warnings.push(`存在 nᵢ=2 的子组：X̄-S 图建议 nᵢ≥3（n=2 时 S 与 R 等价，可改用 X̄-R）`);
+  }
+
+  return {
+    kind: 'xbar-s-var',
+    points,
+    centerLine: xDoubleBar,
+    ucl: xDoubleBar + 3 * sigmaRef,
+    lcl: xDoubleBar - 3 * sigmaRef,
+    sigmaPoint: sigmaRef,
+    sigmaWithin,
+    subgroupSize: nbar,
+    subgroupSizes: sizes,
+    varyingLimits: true,
+    sigmaMethod,
+    dispersion: {
+      kind: 'xbar-s-var',
+      points: dispPoints,
+      centerLine: sigmaWithin * c4Ref,
+      ucl: sigmaWithin * (c4Ref + 3 * rootRef),
+      lcl: Math.max(0, sigmaWithin * (c4Ref - 3 * rootRef)),
+      sigmaPoint: sigmaWithin * rootRef,
+      sigmaWithin,
+      subgroupSize: nbar,
+      subgroupSizes: sizes,
+      varyingLimits: true,
+      sigmaMethod,
+    },
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 

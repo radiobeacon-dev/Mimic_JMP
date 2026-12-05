@@ -312,6 +312,37 @@ export function evaluateRulesVariableLimits(
   return evaluateZ(z, ruleSet);
 }
 
+/**
+ * 统一判异入口：按图是否带「逐点变限」自动选路。
+ *
+ * 调用方（UI / 报告）不必自己判断图类型——只要图标记 `varyingLimits`
+ * 就走逐点 z 化（变子组计量图、变 n 属性图），否则走全局定限。
+ * 结构性类型（不 import spcCore，保持 rules.ts 零依赖）。
+ */
+export function evaluateChartRules(
+  chart: {
+    points: { value: number; index: number; centerLine?: number; ucl?: number }[];
+    centerLine: number;
+    ucl: number;
+    lcl: number;
+    varyingLimits?: boolean;
+  },
+  ruleSet: RuleSet = 'all',
+): RuleEvaluation {
+  if (chart.varyingLimits) {
+    // 变限图必须有逐点限；缺失是上游构造错误，宁可抛错也不要静默用 n̄ 参考限误判
+    const missing = chart.points.findIndex((p) => p.ucl === undefined || p.centerLine === undefined);
+    if (missing >= 0) {
+      throw new Error(`变限图第 ${missing + 1} 个点缺少逐点控制限，无法判异`);
+    }
+    return evaluateRulesVariableLimits(
+      chart.points as { value: number; centerLine: number; ucl: number }[],
+      ruleSet,
+    );
+  }
+  return evaluateRules(chart.points, chart.centerLine, chart.ucl, chart.lcl, ruleSet);
+}
+
 /** z 空间的规则引擎主流程（定限图与变限图共用）。 */
 function evaluateZ(z: number[], ruleSet: RuleSet): RuleEvaluation {
   let raw: Violation[] = [];
