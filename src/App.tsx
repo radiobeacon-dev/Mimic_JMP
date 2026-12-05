@@ -13,6 +13,7 @@ import DataImportPanel from './components/DataImportPanel';
 import DataCleanPanel from './components/DataCleanPanel';
 import AnalysisPanel from './components/AnalysisPanel';
 import ProfilerModal from './components/ProfilerModal';
+import MultiResponseProfiler from './components/MultiResponseProfiler';
 import QualityPanel from './components/QualityPanel';
 import DoEPanel from './components/DoEPanel';
 import DoEAnalysis from './components/DoEAnalysis';
@@ -72,6 +73,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>('overview');
   const [profilerOpen, setProfilerOpen] = useState(false);
+  const [multiProfilerOpen, setMultiProfilerOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,6 +124,15 @@ export default function App() {
         >
           Profiler
           <span className="menu-hint">响应曲面 · 弹窗</span>
+        </button>
+        <button
+          className="menu-tab profiler-btn"
+          aria-haspopup="dialog"
+          data-tab="multiprofiler"
+          onClick={() => setMultiProfilerOpen(true)}
+        >
+          多响应 Profiler
+          <span className="menu-hint">Derringer-Suich · MC</span>
         </button>
       </nav>
 
@@ -262,6 +273,7 @@ export default function App() {
       </main>
 
       <ProfilerModal open={profilerOpen} onClose={() => setProfilerOpen(false)} />
+      <MultiResponseProfiler open={multiProfilerOpen} onClose={() => setMultiProfilerOpen(false)} />
       <footer className="footer">
         <span>项目自有代码 AGPL-3.0-or-later；随包分发的 R 组件见 spike/THIRD-PARTY-NOTICES.md</span>
         <span>Phase 0：S1/S2/S3/S4/S6 全 GO · 39 项检查 · S5 已实测 GO（p95 50.8ms）</span>

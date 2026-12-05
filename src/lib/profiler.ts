@@ -322,18 +322,26 @@ export interface DesirabilityTarget {
   upper: number;
   /** 权重（1 线性，>1 强调接近目标） */
   weight: number;
+  /** max/min 单向目标标志：true 时超过 target 侧恒为 1（Derringer-Suich 单侧）。 */
+  oneSided?: 'max' | 'min';
 }
 
 /**
  * 单响应的 Derringer-Suich 满意度（0-1）。
  * 双边目标：下限 → target → 上限，两侧线性/凸权重插值。
+ * 单向（max/min）：越过 target 侧恒为 1（Derringer-Suich 经典单侧）。
  */
 export function desirability(v: number, t: DesirabilityTarget): number {
-  const { lower, target, upper, weight } = t;
+  const { lower, target, upper, weight, oneSided } = t;
   if (v <= lower || v >= upper) return 0;
   if (v === target) return 1;
   if (v > lower && v < target) {
     return Math.pow((v - lower) / (target - lower), weight);
+  }
+  if (v > target) {
+    // 单向 max：超过 target 恒 1；单向 min：不可能到这边（target 是下界）
+    if (oneSided === 'max') return 1;
+    return Math.pow((upper - v) / (upper - target), weight);
   }
   return Math.pow((upper - v) / (upper - target), weight);
 }
@@ -379,4 +387,156 @@ export function optimizeMultiObjective(
   rec(0, []);
   if (bestX === null) throw new Error('无法找到最优解');
   return { x: bestX, value: bestValue, desirability: bestD };
+}
+
+// ---------------------------------------------------------------------------
+// 多响应 Profiler + 蒙特卡洛稳健性（Phase 2）
+// ---------------------------------------------------------------------------
+
+/** 单个响应的 Derringer-Suich 目标类型。 */
+export type DesirabilityKind = 'max' | 'min' | 'target' | 'box';
+
+/** 多响应模型集：每个响应一个拟合 + 一个期望目标。 */
+export interface MultiResponseModel {
+  /** 该响应的拟合（FitResult）。 */
+  fit: FitResult;
+  /** 该响应的期望目标。 */
+  target: DesirabilityTarget;
+}
+
+/** 复合最优解：各因子最优值 + 每响应预测/满意度 + 综合期望值。 */
+export interface CompositeOptimum {
+  /** 最优因子值（按共享因子顺序）。 */
+  x: number[];
+  /** 综合期望值（几何均值，0-1）。 */
+  composite: number;
+  /** 每响应：预测值 + 单响应满意度。 */
+  responses: { y: string; value: number; desirability: number }[];
+}
+
+/**
+ * 多响应复合优化：在共享因子网格上最大化合成满意度（几何均值）。
+ * 这才是 Derringer-Suich 的完整形式——多个响应各设期望，综合期望 = Π(d_i^w_i)^(1/Σw_i)。
+ *
+ * 共享因子取各响应 factors 的并集（按第一响应的顺序，缺失项系数为 0）。
+ */
+export function optimizeMultiResponse(
+  models: MultiResponseModel[],
+  ranges: [number, number][],
+  grid = 21,
+): CompositeOptimum {
+  if (models.length === 0) throw new Error('至少需要一个响应');
+  const factors = models[0].fit.factors;
+  const dims = factors.length;
+  if (dims === 0 || dims > 3) throw new Error('多响应优化支持 1-3 个因子');
+  if (ranges.length !== dims) throw new Error(`ranges 长度（${ranges.length}）必须等于因子数（${dims}）`);
+  const axes = ranges.map(([lo, hi]) => {
+    const pts: number[] = [];
+    for (let i = 0; i < grid; i++) pts.push(lo + ((hi - lo) * i) / (grid - 1));
+    return pts;
+  });
+
+  let bestX: number[] | null = null;
+  let bestComposite = -1;
+  let bestResponses: { y: string; value: number; desirability: number }[] = [];
+
+  const rec = (idx: number, x: number[]) => {
+    if (idx === dims) {
+      // 每响应预测 + 满意度
+      const responses: { y: string; value: number; desirability: number }[] = [];
+      let wSum = 0;
+      let logD = 0;
+      for (const m of models) {
+        const pred = predictModel(m.fit, x);
+        const d = desirability(pred.value, m.target);
+        responses.push({ y: m.fit.y, value: pred.value, desirability: d });
+        const w = m.target.weight;
+        wSum += w;
+        // 几何均值：Σw_i·ln(d_i) / Σw_i；d_i=0 时合成 = 0
+        logD += w * Math.log(Math.max(d, 1e-12));
+      }
+      const composite = responses.some((r) => r.desirability === 0) ? 0 : Math.exp(logD / wSum);
+      if (composite > bestComposite) {
+        bestX = [...x];
+        bestComposite = composite;
+        bestResponses = responses;
+      }
+      return;
+    }
+    for (const v of axes[idx]) {
+      x.push(v);
+      rec(idx + 1, x);
+      x.pop();
+    }
+  };
+  rec(0, []);
+  if (bestX === null) throw new Error('无法找到最优解');
+  return { x: bestX, composite: bestComposite, responses: bestResponses };
+}
+
+/**
+ * 期望目标工厂：从 kind + 下限/目标/上限/权重生成 DesirabilityTarget。
+ * max：lower=可接受下限，target=理想最大，upper=不可达上限（满意度在 target 后归 1）。
+ * Derringer-Suich 经典形式：max 用 (y-lower)/(target-lower)^w（y<target），y>=target → 1。
+ *   min 镜像。target/box 用双边。
+ */
+export function makeTarget(
+  kind: DesirabilityKind,
+  lower: number,
+  target: number,
+  upper: number,
+  weight = 1,
+): DesirabilityTarget {
+  // max 型：上限设不可达（极大数），满意度在 y>=target 时归 1。
+  if (kind === 'max') return { lower, target, upper: Math.max(upper, target) + 1e12, weight, oneSided: 'max' };
+  // min 型：下限设不可达（极小负数），满意度在 y<=target 时归 1。
+  if (kind === 'min') return { lower: Math.min(lower, target) - 1e12, target, upper, weight, oneSided: 'min' };
+  return { lower, target, upper, weight };
+}
+
+/**
+ * 蒙特卡洛稳健性模拟：在最优因子点周围加随机扰动（模拟噪声因子），
+ * 返回每个响应的分布统计（均值、标准差、P5/P95、超规格比例）。
+ */
+export function monteCarloRobustness(
+  models: MultiResponseModel[],
+  x: number[],
+  noiseStd: number[] | number,
+  runs = 5000,
+): { y: string; mean: number; sd: number; p5: number; p95: number; outOfSpec: number }[] {
+  const dims = x.length;
+  const stdArr = typeof noiseStd === 'number' ? new Array(dims).fill(noiseStd) : noiseStd;
+  if (stdArr.length !== dims) throw new Error(`noiseStd 长度（${stdArr.length}）必须等于因子数（${dims}）`);
+  // Box-Muller 正态随机数生成器
+  const normal = (): number => {
+    let u = 0, v = 0;
+    while (u === 0) u = Math.random();
+    while (v === 0) v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  };
+  const samples: Record<string, number[]> = {};
+  for (const m of models) samples[m.fit.y] = [];
+  for (let i = 0; i < runs; i++) {
+    const xn = x.map((v, k) => v + normal() * stdArr[k]);
+    for (const m of models) {
+      samples[m.fit.y].push(predictModel(m.fit, xn).value);
+    }
+  }
+  return models.map((m) => {
+    const s = samples[m.fit.y].slice().sort((a, b) => a - b);
+    const n = s.length;
+    const mean = s.reduce((a, b) => a + b, 0) / n;
+    const sd = Math.sqrt(s.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1));
+    // 超规格：按该响应 target 边界判定
+    const { lower, upper } = m.target;
+    const out = s.filter((v) => v < lower || v > upper).length / n;
+    return {
+      y: m.fit.y,
+      mean,
+      sd,
+      p5: s[Math.floor(0.05 * n)],
+      p95: s[Math.floor(0.95 * n)],
+      outOfSpec: out,
+    };
+  });
 }

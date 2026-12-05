@@ -10,7 +10,7 @@
 //   5. Derringer-Suich：满意度在目标处 = 1，远离 = 0，网格最优接近目标。
 //   6. tQuantile：df=30, α=0.05 → ~2.042（对照表）。
 
-import { fitModel, predictModel, tQuantile, steepestAscent, desirability, optimizeMultiObjective } from '../../src/lib/profiler.ts';
+import { fitModel, predictModel, tQuantile, steepestAscent, desirability, optimizeMultiObjective, optimizeMultiResponse, makeTarget, monteCarloRobustness } from '../../src/lib/profiler.ts';
 
 let pass = 0, fail = 0;
 function assert(cond, msg, extra = '') {
@@ -92,6 +92,59 @@ assert(opt.desirability > 0.9, '最优满意度 > 0.9', String(opt.desirability)
 // 模型 y = 2+3x1-1.5x1²+0.5x2+2x1x2+0.25x3 在 range 内无上界约束，
 // 端点（x1=1.5, x2=1）处 y 更高且落在目标 [3,7] 内 → 满意度=1 即为最优。
 assert(close(opt.desirability, 1, 1e-6), '满意度在最优达 1', String(opt.desirability));
+
+// --- 多响应复合优化（Phase 2）---
+console.log('\n--- 多响应复合优化 ---');
+// 造第二响应：y2 = 40 + 1.5x1 - 2x1² + 0.5x2 + 0.3x3（凸，目标=最小化）
+const rows2 = rows.map((r) => ({
+  ...r,
+  y2: 40 + 1.5 * r.x1 - 2 * r.x1 * r.x1 + 0.5 * r.x2 + 0.3 * r.x3,
+}));
+const fit2 = fitModel(rows2, 'y2', ['x1', 'x2', 'x3'], 'quadratic');
+assert(close(fit2.coefficients.x1, 1.5, 1e-8), 'y2 x1 系数恢复 1.5', String(fit2.coefficients.x1));
+
+// 双响应：y1 目标 [3,5,7]（目标=5），y2 目标 max（越大越好，下限 38）
+const multi = optimizeMultiResponse(
+  [
+    { fit, target: makeTarget('target', 3, 5, 7, 1) },
+    { fit: fit2, target: makeTarget('max', 38, 50, 50, 1) },
+  ],
+  [[-1.5, 1.5], [-1, 1], [-1, 1]],
+  21,
+);
+assert(multi.composite > 0.4, '复合期望 > 0.4（两目标相互制约）', String(multi.composite));
+assert(multi.responses.length === 2, '两响应均返回预测', String(multi.responses.length));
+assert(multi.responses.every((r) => Number.isFinite(r.value)), '每响应预测有限');
+
+// y2 单调增（凸开口向上，x1 大 → y2 大），但 y1 有目标 → 复合最优应在中间偏右
+assert(multi.x[0] > -0.5, '复合最优 x1 偏右（y2 鼓励大 x1）', String(multi.x[0]));
+
+// makeTarget 边界
+assert(desirability(6, makeTarget('max', 3, 5, 5, 1)) === 1, 'max 型：≥target 满意度 1');
+assert(desirability(4, makeTarget('max', 3, 5, 5, 1)) > 0, 'max 型：<target 满意度>0');
+
+// --- 蒙特卡洛稳健性 ---
+console.log('\n--- 蒙特卡洛稳健性 ---');
+// 强制确定性：注入固定噪声（用 seed 化 RNG 不现实，这里只验证结构）
+const mc = monteCarloRobustness(
+  [{ fit, target: makeTarget('target', 3, 5, 7, 1) }],
+  [0, 0, 0],
+  [0.1, 0.1, 0.1],
+  2000,
+);
+assert(mc.length === 1, '蒙特卡洛返回 1 响应', String(mc.length));
+assert(Number.isFinite(mc[0].mean), '蒙特卡洛均值有限', String(mc[0].mean));
+assert(mc[0].sd > 0, '蒙特卡洛标准差 > 0（有噪声）', String(mc[0].sd));
+assert(mc[0].p5 <= mc[0].p95, 'P5 ≤ P95', `${mc[0].p5} vs ${mc[0].p95}`);
+assert(mc[0].outOfSpec >= 0 && mc[0].outOfSpec <= 1, '超规格比例在 [0,1]', String(mc[0].outOfSpec));
+// 噪声越大 → 越可能超规格（统计上）
+const mcBig = monteCarloRobustness(
+  [{ fit, target: makeTarget('target', 3, 5, 7, 1) }],
+  [0, 0, 0],
+  [0.5, 0.5, 0.5],
+  2000,
+);
+assert(mcBig[0].sd > mc[0].sd, '大噪声 → 更大标准差', `${mcBig[0].sd} > ${mc[0].sd}`);
 
 console.log(`\n=== profiler 内核: ${pass} 通过 / ${fail} 失败 / 共 ${pass + fail} ===`);
 if (fail > 0) process.exit(1);
