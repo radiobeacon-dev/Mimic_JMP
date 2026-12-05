@@ -353,7 +353,7 @@ DOE 与质量的实际计算全部走这些包，**不需要移植代码**：
 | R5 | xgboost/lightgbm 无 WASM 构建 | 中 | ML 能力弱于竞品 | sklearn 的 `GradientBoosting`/`HistGradientBoosting` 已够；或走 Tauri sidecar 跑原生 Python |
 | R6 | **AGPL/GPL 传染** | **高** | 若采用同地址空间耦合又想闭源，被迫开源全部产品，商业模式不成立 | 见 §7。**首选路线 A（AGPL）**彻底规避；若坚持闭源，必须先做 S7 隔离验证 |
 | R7 | 已核实：R 本体 GPL-2\|3、webR `r.wasm` **GPL-3**、DOE/质量包全 GPL（详见 §7.1 实测清单） | **高** | 分发合规；宽松许可证只覆盖数据层与图表层，核心价值模块无法闭源保护 | 按 §7.4 合规动作清单执行；`reliability` 为 LGPL 动态链接可用 |
-| R8 | 统计结果与 JMP/Minitab 不一致 → 用户不信任 | **高** | 工业用户拒绝采用 | **已有 4 组可复现基准点**：`lm(mpg~wt)` 小数 6 位、X̄-R 控制限偏差 2.3e-6、Cp/Cpk 偏差 <3.4e-10、DOE→建模 R²=0.9978（见报告 §6.4/§6.5）。下一步固化进 CI 回归集，并补 `process-capability-analyzer` 的 Minitab 逐位比对 |
+| R8 | 统计结果与 JMP/Minitab 不一致 → 用户不信任 | **高** | 工业用户拒绝采用 | **已有 4 组可复现基准点**：`lm(mpg~wt)` 小数 6 位、X̄-R 控制限偏差 2.3e-6、Cp/Cpk 偏差 <3.4e-10、DOE→建模 R²=0.9978（见报告 §6.4/§6.5）。✅ 已固化进 CI golden-value 回归（2026-12-05，`verify:r8`）；剩余：补 `process-capability-analyzer` 的 Minitab 逐位比对 |
 | R9 | 一人/小团队范围失控 | **高** | 做不完 | 严格 Phase 门禁；Phase 1 只做交互不做深度统计；Custom Design 已由 S6 放行，不再是「可砍的高风险项」 |
 | R10 | 商业化路径不明 | 中 | 无收入 | JMP 年订阅报价制（未公开，业界约 $1000+/seat）。定位选择见 §8 |
 | R11 | **运行时联网安装 R 包** | **高** | 首次启动挂死、外网依赖、不可分发 | repo.r-wasm.org 实测 0.08MB/s；webR `downloadTimeout=0` 同步 XHR 无超时会永久阻塞；本地 HTTP repo 也会在连续 20+ 包后失效。**对策：预编译 WASM 包随安装包分发 + NODEFS 挂载，运行时零外网**（挂载 <1ms） |
@@ -719,9 +719,11 @@ CLA 文本 sha256 + 版本升级**实现了等价约束；其 `github-action` li
 5. ✅ **`packages.lock` + CI 许可证门禁**（2026-11-26 已完成，见 §7.6 / §7.7）：
    生成器、`packages.lock`、`THIRD-PARTY-NOTICES.md`、**12 项断言（含 CLA C12）**、
    GitHub Actions 工作流全部落地，`npm run verify` 前置门禁全绿。
-   仍待办：把 `s2_offline.mjs` 的 P1–P4 与 `fetch_extra_packages.mjs` 合并成由
-   `packages.lock` 驱动的正式构建期补包脚本（含 sha256 校验与 `data/` 清单）。
-6. **R8 回归验证集进 CI**：把报告里 4 组数值基准固化成自动断言
+   ✅ 已完成（2026-12-05）：`spike/scripts/build_r_library.mjs` —— lock 驱动的正式构建脚本，
+   sha256 + bytes 逐包校验、幂等、支持 `--check`；CI workflow `r8-benchmarks.yml` 调用它重建 library。
+6. ✅ **R8 回归验证集进 CI（2026-12-05）**：`spike/scripts/verify_r8_benchmarks.mjs`
+   （`npm run verify:r8`）把 4 组基准固化为 golden-value 断言（10 项），接入 `verify:all`
+   与 `.github/workflows/r8-benchmarks.yml`（push/PR/每周一定时，R8_STRICT=1 禁止静默 SKIP）。
 7. **拉取并研读四个关键参考项目**
    - `jamovi/jamovi` → 两阶段执行、模块系统、`.omv` 格式
    - `DailyDana/process-capability-analyzer` → 质量模块（可直接复用）

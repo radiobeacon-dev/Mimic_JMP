@@ -331,8 +331,12 @@ npm run verify                        # S1 + S2 + S4 + S6，约 7 秒，退出�
 2. **把「预置包流水线」正式化**：把 `s2_offline.mjs` 的 P1–P4 与 `fetch_extra_packages.mjs`
    合并成一份构建脚本，输出固定的 `packages.lock`（包名 + 版本 + 校验和），纳入 CI；
    同时校验包内数据集是否被裁剪（见 §6.4）。
-3. **R8 回归验证集进 CI**：把本报告里 4 组数值基准（`lm(mpg~wt)`、X̄-R 控制限、
-   Cp/Cpk、DOE→建模闭环）固化成自动断言，每次构建都跑。
+3. **~~R8 回归验证集进 CI~~ ✅ 已完成（2026-12-05）**：4 组数值基准已固化为 golden-value
+   回归 `spike/scripts/verify_r8_benchmarks.mjs`（`npm run verify:r8`，10 项断言全过），
+   接入 `verify:all` 与 `.github/workflows/r8-benchmarks.yml`（push/PR/每周一定时）。
+   library 由 lock 驱动重建：`spike/scripts/build_r_library.mjs`（sha256 逐包校验，
+   同时完成上面第 2 条的「预置包流水线正式化」）。剩余：补 `process-capability-analyzer`
+   的 Minitab 逐位比对集。
 4. **⚠️ 许可证与商业模式是 Phase 1 前唯一的硬阻塞**（见 `DEVELOPMENT_PLAN.md` §7）：
    它决定架构是「同地址空间 `evalR()`」还是「独立 R 进程 + Arrow IPC」，事后改代价极高。
    推荐路线 A（AGPL-3.0）。选定路线 A 后 S7 可跳过；若选商业闭源，必须先做 S7。
