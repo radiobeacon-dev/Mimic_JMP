@@ -23,8 +23,14 @@ const PYO = join(ROOT, 'node_modules', 'pyodide');
 const OUT = join(ROOT, 'public', 'pyodide');
 mkdirSync(OUT, { recursive: true });
 
-// sklearn 依赖链（pyodide-lock.json 实测 357 包中 ML 相关者）
-const WHEELS = ['numpy', 'scipy', 'scikit-learn', 'joblib', 'threadpoolctl'];
+// 依赖链（pyodide-lock.json 实测 357 包中的 ML + 时间序列相关者）。
+// sklearn：numpy/scipy/scikit-learn/joblib/threadpoolctl
+// statsmodels（ARIMA 等时间序列）：额外需 pandas + patsy + pytz + python-dateutil
+//   + packaging + six。wheel 名连字符→下划线由下方归一化匹配处理。
+const WHEELS = [
+  'numpy', 'scipy', 'scikit-learn', 'joblib', 'threadpoolctl',
+  'statsmodels', 'pandas', 'patsy', 'pytz', 'python-dateutil', 'packaging', 'six',
+];
 
 let copied = 0;
 const manifest = [];

@@ -39,6 +39,13 @@ export interface PyodideHandle {
   initMs: number;
   /** scikit-learn 是否成功从本地 wheel 加载（失败时仍可用 numpy 等基础包）。 */
   sklearnLoaded: boolean;
+  /** statsmodels（ARIMA 时间序列）是否成功从本地 wheel 加载。 */
+  statsmodelsLoaded: boolean;
+  /**
+   * 按需加载一个 Python 包（如 'statsmodels'）。已在缓存则立即返回。
+   * 幂等：重复调用不重复加载。失败抛错（调用方可 catch 提示用户）。
+   */
+  loadPackage(pkg: string): Promise<void>;
   /**
    * 跑一段 Python 代码并解析其返回的 JSON 字符串。
    * 约定：代码须以 `json.dumps(...)` 结尾（见坑 2）。
@@ -91,12 +98,28 @@ export function getPyodide(): Promise<PyodideHandle> {
       console.warn('[pyodideRuntime] scikit-learn 本地 wheel 加载失败：', e);
     }
 
+    // statsmodels（时间序列 ARIMA）按需加载，不进初始化热路径。
+    // 首次 TimeSeriesPanel 调用 loadPackage('statsmodels') 才加载（约 +13MB wheel）。
+    let statsmodelsLoaded = false;
+    const loadedSet = new Set<string>(['scikit-learn']);
+
     const initMs = performance.now() - t0;
 
     const handle: PyodideHandle = {
       py,
       initMs,
       sklearnLoaded,
+      statsmodelsLoaded,
+      async loadPackage(pkg: string) {
+        if (loadedSet.has(pkg)) return;
+        await py.loadPackage(pkg);
+        loadedSet.add(pkg);
+        if (pkg === 'statsmodels') {
+          statsmodelsLoaded = true;
+          // 更新句柄上的标志（对象引用不变，字段就地改）。
+          handle.statsmodelsLoaded = true;
+        }
+      },
       async runJson<T>(code: string) {
         const out = await py.runPythonAsync(code);
         const s = typeof out === 'string' ? out : String(out);
