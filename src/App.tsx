@@ -19,6 +19,7 @@ import DoEPanel from './components/DoEPanel';
 import DoEAnalysis from './components/DoEAnalysis';
 import RsmAnalysis from './components/RsmAnalysis';
 import DesignDiagnostics from './components/DesignDiagnostics';
+import PredictPanel from './components/PredictPanel';
 
 const MODULES = [
   { name: '数据表 / 导入', phase: 'Phase 1', desc: 'CSV / Parquet → DuckDB-Wasm', state: '内核+UI 已实现' },
@@ -34,6 +35,7 @@ const MODULES = [
   { name: 'DOE 设计诊断', phase: 'Phase 2', desc: '别名结构 · Taguchi 参数设计 · 设计矩阵导出', state: '内核+UI 已实现' },
   { name: '多响应 Profiler', phase: 'Phase 2', desc: 'Derringer-Suich 复合期望 · 蒙特卡洛 · what-if', state: '内核+UI 已实现' },
   { name: '质量工程 / SPC', phase: 'Phase 2', desc: 'qcc 控制图与过程能力', state: '依赖已验证' },
+  { name: '预测建模', phase: 'Phase 3', desc: 'Pyodide + scikit-learn · 线性/逻辑/树/森林/KNN/NB/MLP · 训练/测试分割 · 混淆矩阵', state: '内核+UI 已实现' },
 ];
 
 const PRINCIPLES = [
@@ -44,7 +46,7 @@ const PRINCIPLES = [
 
 // ── 顶部菜单 / 标签页 ────────────────────────────────────────────────────
 // 面板按功能分组进菜单，点菜单才显示对应面板（JMP 多窗口形态，单屏不再一长串滚动）。
-type TabId = 'overview' | 'data' | 'analysis' | 'linked' | 'doe' | 'quality' | 'report';
+type TabId = 'overview' | 'data' | 'analysis' | 'linked' | 'doe' | 'quality' | 'predict' | 'report';
 
 const TABS: { id: TabId; label: string; hint: string }[] = [
   { id: 'overview', label: '概览', hint: '状态 · 原则 · 路线' },
@@ -53,6 +55,7 @@ const TABS: { id: TabId; label: string; hint: string }[] = [
   { id: 'linked', label: '联动', hint: 'Linked Brushing' },
   { id: 'doe', label: 'DOE', hint: '设计向导 · FrF2 · rsm' },
   { id: 'quality', label: '质量', hint: 'SPC · 能力 · MSA' },
+  { id: 'predict', label: '预测', hint: 'ML · scikit-learn' },
   { id: 'report', label: '报告', hint: '.mjmp · 导出' },
 ];
 function Row({ label, value }: { label: string; value: string }) {
@@ -257,6 +260,10 @@ export default function App() {
 
         {tab === 'quality' && (
           <QualityPanel store={store} />
+        )}
+
+        {tab === 'predict' && (
+          <PredictPanel />
         )}
 
         {tab === 'doe' && (
