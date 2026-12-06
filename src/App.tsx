@@ -22,6 +22,7 @@ import DesignDiagnostics from './components/DesignDiagnostics';
 import PredictPanel from './components/PredictPanel';
 import ModelComparePanel from './components/ModelComparePanel';
 import AdvancedModelPanel from './components/AdvancedModelPanel';
+import ReliabilityPanel from './components/ReliabilityPanel';
 import TimeSeriesPanel from './components/TimeSeriesPanel';
 
 const MODULES = [
@@ -42,6 +43,7 @@ const MODULES = [
   { name: '模型比较', phase: 'Phase 3', desc: 'Pyodide + scikit-learn · K 折交叉验证 · ROC/AUC（OvR 宏平均）· 多模型公平对比', state: '内核+UI 已实现' },
   { name: '高级建模', phase: 'Phase 3', desc: 'Pyodide + sklearn GP + statsmodels MixedLM · GP 预测带 · 随机截距混合模型（REML）', state: '内核+UI 已实现' },
   { name: '时间序列 ARIMA', phase: 'Phase 3', desc: 'Pyodide + statsmodels · ARIMA(p,d,q) · AIC/BIC · 预测 + 95% CI · Ljung-Box 残差检验', state: '内核+UI 已实现' },
+  { name: '可靠性 / 生存分析', phase: 'Phase 3', desc: 'Pyodide + statsmodels.duration · Kaplan-Meier + Greenwood CI · Weibull/对数正态/Gamma 右删失 MLE · Cox 比例风险 · Arrhenius ALT', state: '内核+UI 已实现' },
 ];
 
 const PRINCIPLES = [
@@ -52,7 +54,7 @@ const PRINCIPLES = [
 
 // ── 顶部菜单 / 标签页 ────────────────────────────────────────────────────
 // 面板按功能分组进菜单，点菜单才显示对应面板（JMP 多窗口形态，单屏不再一长串滚动）。
-type TabId = 'overview' | 'data' | 'analysis' | 'linked' | 'doe' | 'quality' | 'predict' | 'timeseries' | 'report';
+type TabId = 'overview' | 'data' | 'analysis' | 'linked' | 'doe' | 'quality' | 'predict' | 'timeseries' | 'reliability' | 'report';
 
 const TABS: { id: TabId; label: string; hint: string }[] = [
   { id: 'overview', label: '概览', hint: '状态 · 原则 · 路线' },
@@ -63,6 +65,7 @@ const TABS: { id: TabId; label: string; hint: string }[] = [
   { id: 'quality', label: '质量', hint: 'SPC · 能力 · MSA' },
   { id: 'predict', label: '预测', hint: 'ML · scikit-learn' },
   { id: 'timeseries', label: '时序', hint: 'ARIMA · 预测 · 诊断' },
+  { id: 'reliability', label: '可靠性', hint: 'KM · 分布拟合 · Cox · ALT' },
   { id: 'report', label: '报告', hint: '.mjmp · 导出' },
 ];
 function Row({ label, value }: { label: string; value: string }) {
@@ -279,6 +282,10 @@ export default function App() {
 
         {tab === 'timeseries' && (
           <TimeSeriesPanel />
+        )}
+
+        {tab === 'reliability' && (
+          <ReliabilityPanel />
         )}
 
         {tab === 'doe' && (
