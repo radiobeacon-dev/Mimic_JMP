@@ -20,5 +20,9 @@ export default defineConfig({
     // 不用 legacy 目标，避免为 WASM 引入额外 polyfill。
     target: 'es2022',
     sourcemap: true,
+    // 不要清空 dist：dist/webr（142 个预置 R 包）与 dist/pyodide 是
+    // 独立生成的高价值资产（build_r_image / prepare_pyodide_assets），
+    // vite build 自动 emptyOutDir 会把它们一起删掉，且触发沙箱批量删除保护。
+    emptyOutDir: false,
   },
 });
