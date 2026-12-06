@@ -41,6 +41,8 @@
     "probe:pyodide-browser": "node spike/scripts/probe_pyodide_browser.mjs",
     "probe:ts-arima": "node spike/scripts/probe_ts_arima.mjs",
     "probe:ts-browser": "node spike/scripts/probe_ts_browser.mjs",
+    "probe:reliability": "node spike/scripts/probe_reliability.mjs",
+    "probe:reliability-browser": "node spike/scripts/probe_reliability_browser.mjs",
     "e2e:predict": "node spike/scripts/e2e_predict.mjs --auto-server",
     "e2e:timeseries": "node spike/scripts/e2e_timeseries.mjs --auto-server",
     "probe:doe-csv": "node spike/scripts/probe_doe_csv.mjs",
