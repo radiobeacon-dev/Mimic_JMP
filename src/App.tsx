@@ -21,6 +21,7 @@ import RsmAnalysis from './components/RsmAnalysis';
 import DesignDiagnostics from './components/DesignDiagnostics';
 import PredictPanel from './components/PredictPanel';
 import ModelComparePanel from './components/ModelComparePanel';
+import AdvancedModelPanel from './components/AdvancedModelPanel';
 import TimeSeriesPanel from './components/TimeSeriesPanel';
 
 const MODULES = [
@@ -39,6 +40,7 @@ const MODULES = [
   { name: '质量工程 / SPC', phase: 'Phase 2', desc: 'qcc 控制图与过程能力', state: '依赖已验证' },
   { name: '预测建模', phase: 'Phase 3', desc: 'Pyodide + scikit-learn · 线性/逻辑/树/森林/KNN/NB/MLP · 训练/测试分割 · 混淆矩阵', state: '内核+UI 已实现' },
   { name: '模型比较', phase: 'Phase 3', desc: 'Pyodide + scikit-learn · K 折交叉验证 · ROC/AUC（OvR 宏平均）· 多模型公平对比', state: '内核+UI 已实现' },
+  { name: '高级建模', phase: 'Phase 3', desc: 'Pyodide + sklearn GP + statsmodels MixedLM · GP 预测带 · 随机截距混合模型（REML）', state: '内核+UI 已实现' },
   { name: '时间序列 ARIMA', phase: 'Phase 3', desc: 'Pyodide + statsmodels · ARIMA(p,d,q) · AIC/BIC · 预测 + 95% CI · Ljung-Box 残差检验', state: '内核+UI 已实现' },
 ];
 
@@ -271,6 +273,7 @@ export default function App() {
           <>
             <PredictPanel />
             <ModelComparePanel />
+            <AdvancedModelPanel />
           </>
         )}
 
