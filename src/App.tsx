@@ -22,6 +22,7 @@ import DesignDiagnostics from './components/DesignDiagnostics';
 import PredictPanel from './components/PredictPanel';
 import ModelComparePanel from './components/ModelComparePanel';
 import AdvancedModelPanel from './components/AdvancedModelPanel';
+import ScreeningPanel from './components/ScreeningPanel';
 import ReliabilityPanel from './components/ReliabilityPanel';
 import TimeSeriesPanel from './components/TimeSeriesPanel';
 
@@ -42,6 +43,7 @@ const MODULES = [
   { name: '预测建模', phase: 'Phase 3', desc: 'Pyodide + scikit-learn · 线性/逻辑/树/森林/KNN/NB/MLP · 训练/测试分割 · 混淆矩阵', state: '内核+UI 已实现' },
   { name: '模型比较', phase: 'Phase 3', desc: 'Pyodide + scikit-learn · K 折交叉验证 · ROC/AUC（OvR 宏平均）· 多模型公平对比', state: '内核+UI 已实现' },
   { name: '高级建模', phase: 'Phase 3', desc: 'Pyodide + sklearn GP + statsmodels MixedLM · GP 预测带 · 随机截距混合模型（REML）', state: '内核+UI 已实现' },
+  { name: '响应筛选', phase: 'Phase 3', desc: 'Pyodide + scikit-learn · RF 特征重要性 + LASSO 稀疏系数 + Pearson 相关性 · 三视角排序', state: '内核+UI 已实现' },
   { name: '时间序列 ARIMA', phase: 'Phase 3', desc: 'Pyodide + statsmodels · ARIMA(p,d,q) · AIC/BIC · 预测 + 95% CI · Ljung-Box 残差检验', state: '内核+UI 已实现' },
   { name: '可靠性 / 生存分析', phase: 'Phase 3', desc: 'Pyodide + statsmodels.duration · Kaplan-Meier + Greenwood CI · Weibull/对数正态/Gamma 右删失 MLE · Cox 比例风险 · Arrhenius ALT', state: '内核+UI 已实现' },
 ];
@@ -276,6 +278,7 @@ export default function App() {
           <>
             <PredictPanel />
             <ModelComparePanel />
+            <ScreeningPanel />
             <AdvancedModelPanel />
           </>
         )}
