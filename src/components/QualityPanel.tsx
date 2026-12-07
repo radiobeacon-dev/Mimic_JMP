@@ -1342,7 +1342,8 @@ function ParetoView({ p }: { p: ParetoResult }) {
 function FishboneView({ fb }: { fb: FishboneResult }) {
   const cats = fb.categories;
   // SVG 布局：主刺水平居中，6M 类别三上三下沿主刺分布。
-  const W = 720, H = 360;
+  // 改进：叶子改为水平分支 + 垂直堆叠（经典鱼骨图），避免重叠。
+  const W = 720, H = 420;
   const HEAD_X = 650;   // 鱼头（问题框）左边界
   const TAIL_X = 30;    // 鱼尾
   const SPINE_Y = H / 2; // 主刺 y
@@ -1371,35 +1372,36 @@ function FishboneView({ fb }: { fb: FishboneResult }) {
           fill="#1a2535" stroke="#9fc3ee" strokeWidth={1.5} />
         <text x={HEAD_X + 32} y={SPINE_Y + 4} fill="#9fc3ee" fontSize={10} textAnchor="middle">问题</text>
 
-        {/* 每个类别：斜分支 + 类别名 + 原因叶子 */}
+        {/* 每个类别：斜分支 + 类别名 + 原因叶子（水平分支垂直堆叠） */}
         {cats.map((cat, i) => {
           const { up, x } = slots[i];
-          const branchEndY = up ? SPINE_Y - 70 : SPINE_Y + 70;
+          const branchEndY = up ? SPINE_Y - 80 : SPINE_Y + 80;
           // 斜分支：从主刺上一点斜向分支末端
-          const branchStartX = x + 22;
+          const branchStartX = x + 30;
           return (
             <g key={cat.name}>
               {/* 斜分支线 */}
-              <line x1={x + 22} y1={branchEndY} x2={branchStartX} y2={SPINE_Y}
+              <line x1={x + 30} y1={branchEndY} x2={branchStartX} y2={SPINE_Y}
                 stroke="#8fc4f0" strokeWidth={1.5} />
               {/* 类别名 */}
               <text x={x} y={up ? branchEndY - 6 : branchEndY + 14} fill="#9fc3ee"
                 fontSize={12} fontWeight={600}>{cat.name}</text>
-              {/* 原因叶子：沿斜分支排布 */}
+              {/* 原因叶子：水平分支 + 垂直堆叠（经典鱼骨图） */}
               {cat.causes.map((cause, j) => {
-                const t = (j + 1) / (cat.causes.length + 1); // 沿分支插值 0..1
-                const leafX = x + 22 + (branchStartX - (x + 22)) * t;
-                const leafY = branchEndY + (SPINE_Y - branchEndY) * t;
+                // 叶子沿垂直方向堆叠，每个叶子间距 18px
+                const leafY = branchEndY + (up ? -1 : 1) * (j + 1) * 18;
+                const leafX = x + 30;
                 return (
                   <g key={j}>
-                    <line x1={leafX} y1={leafY} x2={leafX - 14} y2={leafY}
+                    {/* 水平小分支 */}
+                    <line x1={leafX} y1={leafY} x2={leafX - 20} y2={leafY}
                       stroke="#4a6076" strokeWidth={1} />
-                    <text x={leafX - 16} y={leafY + 3} fill="#b8c7dc" fontSize={9} textAnchor="end">
+                    <text x={leafX - 22} y={leafY + 3} fill="#b8c7dc" fontSize={9} textAnchor="end">
                       {cause.name}
                     </text>
                     {/* 二级分支：叶子下方缩进 */}
                     {cause.subCauses?.map((sc, k) => (
-                      <text key={k} x={leafX - 18} y={leafY + 13 + k * 10} fill="#7a8ba0" fontSize={8} textAnchor="end">
+                      <text key={k} x={leafX - 24} y={leafY + 11 + k * 9} fill="#7a8ba0" fontSize={8} textAnchor="end">
                         · {sc}
                       </text>
                     ))}
