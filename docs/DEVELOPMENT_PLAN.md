@@ -724,12 +724,16 @@ CLA 文本 sha256 + 版本升级**实现了等价约束；其 `github-action` li
 6. ✅ **R8 回归验证集进 CI（2026-12-05）**：`spike/scripts/verify_r8_benchmarks.mjs`
    （`npm run verify:r8`）把 4 组基准固化为 golden-value 断言（10 项），接入 `verify:all`
    与 `.github/workflows/r8-benchmarks.yml`（push/PR/每周一定时，R8_STRICT=1 禁止静默 SKIP）。
-7. **拉取并研读四个关键参考项目**
+7. ✅ **R 代码导出内核（2026-12-07）**：`src/lib/rScript.ts` 集中管理各分析类型的 R 代码生成
+   （DOE 设计 / DOE 效应分析 / RSM 响应面 / 基础统计），`RCodeModal` 组件提供复制 / 下载 .R 文件，
+   已接入 DoEPanel / DoEAnalysis / RsmAnalysis / AnalysisPanel 四个面板。
+   设计原则：纯函数（输入参数 → R 代码字符串）、集中管理、可复现（导出代码可直接在 RStudio 运行）。
+8. **拉取并研读四个关键参考项目**
    - `jamovi/jamovi` → 两阶段执行、模块系统、`.omv` 格式
    - `DailyDana/process-capability-analyzer` → 质量模块（可直接复用）
    - `rushadnihal/myco-rsm` → Profiler + DOE 优化流程蓝本
    - `dollodart/graph-builder` → Graph Builder 交互设计
-8. ✅ **许可证与商业模式 —— 硬阻塞已解除**（见 §7 决策记录）：2026-11-26 定案
+9. ✅ **许可证与商业模式 —— 硬阻塞已解除**（见 §7 决策记录）：2026-11-26 定案
    **路线 A（AGPL-3.0-or-later + 先部署 CLA）**，架构确定为同地址空间 `evalR()`，
    **S7 取消**；合规流水线（§7.6）与 **CLA 签署流程（§7.7）** 均已落地。
    ✅ **2026-11-27 已推送** `radiobeacon-dev/Mimic_JMP`（public，2 个提交），
