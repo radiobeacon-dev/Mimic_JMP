@@ -44,6 +44,7 @@
     "probe:reliability": "node spike/scripts/probe_reliability.mjs",
     "probe:reliability-browser": "node spike/scripts/probe_reliability_browser.mjs",
     "probe:reliability-full": "node spike/scripts/probe_reliability_full.mjs",
+    "probe:reliability-opt": "node spike/scripts/probe_reliability_opt.mjs",
     "probe:screening": "node spike/scripts/probe_screening.mjs",
     "e2e:screening": "node spike/scripts/e2e_screening.mjs --auto-server",
     "probe:model-compare": "node spike/scripts/probe_model_compare.mjs",

@@ -19,7 +19,7 @@ import { getPyodide, pyLiteral } from '../lib/pyodideRuntime';
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 const SKIP = /^(id|index|idx|batch|tool|machine|station|date|time)$/i;
 
-type SubTab = 'dist' | 'km' | 'cox' | 'alt';
+type SubTab = 'dist' | 'km' | 'cox' | 'alt' | 'opt';
 
 type DistFit = {
   name: string;
@@ -73,6 +73,18 @@ type AltResult = {
   monotone: boolean;
 };
 
+/** 模型诊断 + 最优策略结果（Pyodide + scipy，Phase 3 计划未覆盖项）。 */
+type OptResult = {
+  /** 参数生存模型置信区间（Weibull / Lognormal） */
+  paramCI: { dist: string; params: { name: string; value: number; lo: number; hi: number }[]; aicc: number }[];
+  /** 拟合优度：各分布 vs KM 经验曲线（Cramér-von Mises 距离，越小越好） */
+  gof: { dist: string; cm: number; ks: number }[];
+  /** 最优更换时间（Weibull，成本比 r = C_plan / C_fail） */
+  replacement: { r: number; tOpt: number; availabilityGain: number }[];
+  /** 可靠性增长（Duane 模型） */
+  duane: { beta: number; mtbf0: number; cumulativeMttf: number[]; cumulativeTime: number[]; r2: number } | null;
+};
+
 type Status = 'idle' | 'loading' | 'ready' | 'error';
 
 /**
@@ -108,6 +120,7 @@ export default function ReliabilityPanel() {
   const [kmResult, setKmResult] = useState<KmResult | null>(null);
   const [coxResult, setCoxResult] = useState<CoxResult | null>(null);
   const [altResult, setAltResult] = useState<AltResult | null>(null);
+  const [optResult, setOptResult] = useState<OptResult | null>(null);
 
   useEffect(() => {
     const unsub: ActiveTableListener = (t) => setTable(t);
@@ -492,6 +505,168 @@ json.dumps({
     }
   }
 
+  // 模型诊断 + 最优策略（Pyodide + scipy，Phase 3 计划未覆盖项）
+  async function runOpt() {
+    setStatus('loading'); setMsg(null);
+    setDistResult(null); setKmResult(null); setCoxResult(null); setAltResult(null);
+    try {
+      const py = await getPyodide();
+      await py.loadPackage('statsmodels');
+      const { t, e } = await loadSurvData();
+      const r: OptResult = await py.runJson<OptResult>(`
+import json, math, warnings
+warnings.filterwarnings("ignore")
+import numpy as np
+from scipy import stats
+from scipy.optimize import minimize
+from scipy.stats import weibull_min, lognorm
+
+t_obs = np.array(${pyLiteral(t)}, dtype=float)
+event = np.array(${pyLiteral(e)}, dtype=int)
+n = len(t_obs); n_event = int(event.sum())
+
+def neg_loglik_weibull(params):
+    shape, scale = params
+    if shape <= 0 or scale <= 0: return 1e12
+    # 右删失似然：失效 log f, 删失 log S
+    logf = np.log(shape/scale) + (shape-1)*np.log(t_obs/scale) - (t_obs/scale)**shape
+    logS = -(t_obs/scale)**shape
+    return -np.sum(event*logf + (1-event)*logS)
+
+def neg_loglik_lognorm(params):
+    mu, sigma = params
+    if sigma <= 0: return 1e12
+    logf = -np.log(t_obs*sigma*np.sqrt(2*np.pi)) - (np.log(t_obs)-mu)**2/(2*sigma**2)
+    logS = 0.5*(1 - np.vectorize(math.erf)((np.log(t_obs)-mu)/(sigma*np.sqrt(2))))
+    return -np.sum(event*logf + (1-event)*np.log(np.clip(logS, 1e-12, 1)))
+
+def fit_weibull():
+    res = minimize(neg_loglik_weibull, [1.5, np.median(t_obs)], method='Nelder-Mead',
+                   options={'xatol':1e-6,'fatol':1e-6,'maxiter':10000})
+    return res.x
+
+def fit_lognorm():
+    res = minimize(neg_loglik_lognorm, [np.log(np.median(t_obs)), 1.0], method='Nelder-Mead',
+                   options={'xatol':1e-6,'fatol':1e-6,'maxiter':10000})
+    return res.x
+
+def hessian_ci(fn, x, eps=1e-3):
+    # 数值 Hessian → 参数协方差 → 95% CI
+    # 步长随参数尺度缩放（避免小参数被函数精度淹没导致 CI 退化）
+    k = len(x); H = np.zeros((k,k))
+    h = [eps*max(1.0, abs(xi)) for xi in x]
+    f0 = fn(x)
+    # 对角元：标准二阶中心差分
+    for i in range(k):
+        xp = x.copy(); xp[i] += h[i]
+        xm = x.copy(); xm[i] -= h[i]
+        H[i,i] = (fn(xp) - 2*f0 + fn(xm)) / (h[i]*h[i])
+    # 非对角元：混合差分
+    for i in range(k):
+        for j in range(k):
+            if i == j: continue
+            xpp = x.copy(); xpp[i]+=h[i]; xpp[j]+=h[j]
+            xpm = x.copy(); xpm[i]+=h[i]; xpm[j]-=h[j]
+            xmp = x.copy(); xmp[i]-=h[i]; xmp[j]+=h[j]
+            xmm = x.copy(); xmm[i]-=h[i]; xmm[j]-=h[j]
+            H[i,j] = (fn(xpp) - fn(xpm) - fn(xmp) + fn(xmm)) / (4*h[i]*h[j])
+    try:
+        cov = np.linalg.inv(H)
+        return [ (x[i]-1.96*math.sqrt(max(cov[i,i],1e-12)),
+                  x[i]+1.96*math.sqrt(max(cov[i,i],1e-12))) for i in range(k) ]
+    except:
+        return [ (x[i], x[i]) for i in range(k) ]
+
+def aicc_from_ll(ll, k, n):
+    return 2*k - 2*ll + 2*k*(k+1)/max(n-k-1,1)
+
+# 1. 参数生存模型置信区间（Weibull / Lognormal）
+w_params = fit_weibull(); l_params = fit_lognorm()
+w_ci = hessian_ci(neg_loglik_weibull, w_params)
+l_ci = hessian_ci(neg_loglik_lognorm, l_params)
+w_ll = -neg_loglik_weibull(w_params); l_ll = -neg_loglik_lognorm(l_params)
+paramCI = [
+  {"dist":"Weibull", "aicc": aicc_from_ll(w_ll,2,n),
+   "params":[
+     {"name":"shape","value":float(w_params[0]),"lo":float(w_ci[0][0]),"hi":float(w_ci[0][1])},
+     {"name":"scale","value":float(w_params[1]),"lo":float(w_ci[1][0]),"hi":float(w_ci[1][1])}]},
+  {"dist":"Lognormal", "aicc": aicc_from_ll(l_ll,2,n),
+   "params":[
+     {"name":"mu","value":float(l_params[0]),"lo":float(l_ci[0][0]),"hi":float(l_ci[0][1])},
+     {"name":"sigma","value":float(l_params[1]),"lo":float(l_ci[1][0]),"hi":float(l_ci[1][1])}]},
+]
+
+# 2. 拟合优度：各分布 vs KM 经验曲线（Cramér-von Mises / KS 距离）
+#    KM 经验曲线：逐失效点 S(t)
+sort_idx = np.argsort(t_obs)
+t_sorted = t_obs[sort_idx]; e_sorted = event[sort_idx]
+n_risk = np.arange(n, 0, -1)
+km_surv = np.cumprod(1 - e_sorted/n_risk)
+
+def km_at(t):
+    # 在 KM 阶梯上取值（左连续）
+    idx = np.searchsorted(t_sorted, t, side='right') - 1
+    return float(km_surv[max(idx,0)]) if idx >= 0 else 1.0
+
+def cvm_dist(surv_fn):
+    # Cramér-von Mises：∫[S_hat(t)-S_emp(t)]² dF
+    ts = np.linspace(min(t_obs), max(t_obs), 200)
+    diff2 = sum((surv_fn(ti) - km_at(ti))**2 for ti in ts)
+    return float(diff2/len(ts))
+
+w_surv = lambda t: float(weibull_min.sf(t, w_params[0], scale=w_params[1]))
+l_surv = lambda t: float(lognorm.sf(t, s=l_params[1], scale=math.exp(l_params[0])))
+gof = [
+  {"dist":"Weibull","cm":cvm_dist(w_surv),"ks":float(np.max(np.abs([w_surv(ti)-km_at(ti) for ti in np.linspace(min(t_obs),max(t_obs),200)])))},
+  {"dist":"Lognormal","cm":cvm_dist(l_surv),"ks":float(np.max(np.abs([l_surv(ti)-km_at(ti) for ti in np.linspace(min(t_obs),max(t_obs),200)])))},
+]
+
+# 3. 最优更换时间（Weibull，成本比 r = C_plan/C_fail → 最小化期望成本率）
+#    Weibull 故障率 h(t) = (β/η)(t/η)^(β-1)；最优 T* 满足 r = ∫_0^T h(t)dt
+shape = w_params[0]; scale = w_params[1]
+def cost_rate(T, r):
+    # 期望成本率 = (C_plan·F(T) + C_fail·(1-F(T))) / T，规范化 C_fail=1
+    F_T = 1 - math.exp(-(T/scale)**shape)
+    return (r*F_T + (1-F_T))/T if T>1e-6 else 1e9
+replacement = []
+for r in [0.05, 0.1, 0.2, 0.5]:
+    best_T, best_cr = None, 1e18
+    for T in np.linspace(0.1*scale, 3*scale, 400):
+        cr = cost_rate(T, r)
+        if cr < best_cr: best_cr, best_T = cr, T
+    # 无预防性更换（纯故障）成本率 = 1/MTTF
+    mttf = scale*math.gamma(1+1/shape)
+    replacement.append({"r":r,"tOpt":float(best_T),"availabilityGain":float(mttf/max(best_T,1e-6))})
+
+# 4. 可靠性增长（Duane 模型：累积 MTBF 对数回归 log(MTBF_cum)=β·log(t)-log(α)）
+#    需要时间序列（按失效累计），用全部数据近似
+cum_time = np.cumsum(t_obs)
+cum_fail = np.arange(1, n+1)
+cum_mtbf = cum_time/cum_fail
+valid = cum_mtbf > 0
+if valid.sum() >= 3:
+    x = np.log(cum_time[valid]); y = np.log(cum_mtbf[valid])
+    slope, intercept = np.polyfit(x, y, 1)
+    yhat = slope*x + intercept
+    ss_res = np.sum((y-yhat)**2); ss_tot = np.sum((y-np.mean(y))**2)
+    r2 = float(1 - ss_res/ss_tot) if ss_tot>0 else 0
+    duane = {"beta":float(slope),"mtbf0":float(np.exp(intercept)),
+             "cumulativeMttf":[float(v) for v in cum_mtbf],
+             "cumulativeTime":[float(v) for v in cum_time],
+             "r2": r2}
+else:
+    duane = None
+
+json.dumps({"paramCI":paramCI,"gof":gof,"replacement":replacement,"duane":duane})
+`);
+      setOptResult(r);
+      setStatus('ready');
+    } catch (e) {
+      setStatus('error');
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   const busy = status === 'loading';
   const needCovariate = sub === 'cox';
   const needStress = sub === 'alt';
@@ -502,6 +677,7 @@ json.dumps({
     if (sub === 'km') return runKm();
     if (sub === 'cox') return runCox();
     if (sub === 'alt') return runAlt();
+    if (sub === 'opt') return runOpt();
   }
 
   const runLabel = {
@@ -509,6 +685,7 @@ json.dumps({
     km: '拟合 KM 曲线',
     cox: '拟合 Cox PH',
     alt: '拟合 ALT',
+    opt: '运行诊断与优化',
   }[sub];
 
   return (
@@ -525,10 +702,11 @@ json.dumps({
           ['dist', '寿命分布'],
           ['cox', 'Cox 比例风险'],
           ['alt', '加速寿命 ALT'],
+          ['opt', '诊断与优化'],
         ] as [SubTab, string][]).map(([id, label]) => (
           <button
             key={id}
-            onClick={() => { setSub(id); setDistResult(null); setKmResult(null); setCoxResult(null); setAltResult(null); setMsg(null); }}
+            onClick={() => { setSub(id); setDistResult(null); setKmResult(null); setCoxResult(null); setAltResult(null); setOptResult(null); setMsg(null); }}
             className={`demo-btn ${sub === id ? '' : 'inactive'}`}
             style={{ opacity: sub === id ? 1 : 0.45 }}
           >
@@ -586,6 +764,7 @@ json.dumps({
       {distResult && <DistView r={distResult} />}
       {coxResult && <CoxView r={coxResult} />}
       {altResult && <AltView r={altResult} />}
+      {optResult && <OptView r={optResult} />}
     </section>
   );
 }
@@ -761,6 +940,102 @@ function AltView({ r }: { r: AltResult }) {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+// ── 模型诊断 + 最优策略子视图（Pyodide + scipy）────────────────────
+
+function OptView({ r }: { r: OptResult }) {
+  return (
+    <div style={{ marginTop: '0.5rem', display: 'grid', gap: '1rem' }}>
+      {/* 参数置信区间 */}
+      <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.75rem' }}>
+        <p className="note" style={{ margin: '0 0 0.4rem' }}>
+          参数生存模型置信区间 <span className="note">95% CI（Hessian 数值近似）</span>
+        </p>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="modules" style={{ fontSize: '0.78rem', width: '100%' }}>
+            <thead><tr><th>分布</th><th>参数</th><th>估计</th><th>95% CI</th><th>AICc</th></tr></thead>
+            <tbody>
+              {r.paramCI.map((d) => (
+                d.params.map((p) => (
+                  <tr key={`${d.dist}-${p.name}`}>
+                    <td>{d.dist}</td>
+                    <td>{p.name}</td>
+                    <td style={{ textAlign: 'right' }}>{p.value.toFixed(4)}</td>
+                    <td style={{ textAlign: 'right' }}>[{p.lo.toFixed(4)}, {p.hi.toFixed(4)}]</td>
+                    <td style={{ textAlign: 'right' }}>{p.name === 'shape' || p.name === 'mu' ? d.aicc.toFixed(2) : ''}</td>
+                  </tr>
+                ))
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* 拟合优度 */}
+      <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.75rem' }}>
+        <p className="note" style={{ margin: '0 0 0.4rem' }}>
+          拟合优度（vs KM 经验曲线） <span className="note">CvM / KS 距离，越小越好</span>
+        </p>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="modules" style={{ fontSize: '0.78rem', width: '100%' }}>
+            <thead><tr><th>分布</th><th>Cramér-von Mises</th><th>KS</th></tr></thead>
+            <tbody>
+              {r.gof.map((g) => (
+                <tr key={g.dist}>
+                  <td>{g.dist}</td>
+                  <td style={{ textAlign: 'right' }}>{g.cm.toFixed(5)}</td>
+                  <td style={{ textAlign: 'right' }}>{g.ks.toFixed(5)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="note" style={{ margin: '0.4rem 0 0', fontSize: '0.72rem' }}>
+          更小的 CvM/KS 表示参数化分布与 KM 非参数估计更吻合；最佳分布应与 AICc 选优一致。
+        </p>
+      </div>
+
+      {/* 最优更换时间 */}
+      <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.75rem' }}>
+        <p className="note" style={{ margin: '0 0 0.4rem' }}>
+          最优预防性更换周期（Weibull） <span className="note">r = C_plan / C_fail 成本比</span>
+        </p>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="modules" style={{ fontSize: '0.78rem', width: '100%' }}>
+            <thead><tr><th>成本比 r</th><th>最优周期 T*</th><th>可用性增益</th></tr></thead>
+            <tbody>
+              {r.replacement.map((row) => (
+                <tr key={row.r}>
+                  <td>{row.r.toFixed(2)}</td>
+                  <td style={{ textAlign: 'right' }}>{row.tOpt.toFixed(2)}</td>
+                  <td style={{ textAlign: 'right' }}>{row.availabilityGain.toFixed(2)}×</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="note" style={{ margin: '0.4rem 0 0', fontSize: '0.72rem' }}>
+          预防性更换成本越低（r 小）→ 最优周期越短；可用性增益 = MTTF / T*，&gt;1 表示比纯故障更换更优。
+        </p>
+      </div>
+
+      {/* 可靠性增长 Duane */}
+      {r.duane && (
+        <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.75rem' }}>
+          <p className="note" style={{ margin: '0 0 0.4rem' }}>
+            可靠性增长（Duane 模型） <span className="note">log-MTBF = β·log(t) - log(α)</span>
+          </p>
+          <Stat label="增长参数 β" value={r.duane.beta.toFixed(4)} />
+          <Stat label="MTBF₀（t=1）" value={r.duane.mtbf0.toFixed(3)} />
+          <Stat label="r²" value={r.duane.r2.toFixed(4)} />
+          <p className="note" style={{ margin: '0.4rem 0 0', fontSize: '0.72rem' }}>
+            β &gt; 0 表示可靠性在增长（累积 MTBF 随时间上升）；β ≈ 0 表示恒定；β &lt; 0 表示退化。
+          </p>
+        </div>
+      )}
     </div>
   );
 }

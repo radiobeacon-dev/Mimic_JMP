@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// e2e_reliability.mjs —— ReliabilityPanel e2e：可靠性 tab → KM / 寿命分布 / Cox / ALT。
+// e2e_reliability.mjs —— ReliabilityPanel e2e：可靠性 tab → KM / 寿命分布 / Cox / ALT / 诊断与优化。
 // 跑在 Vite dev server（需 public/pyodide/ 已生成且含 statsmodels 链）。
 // 运行：node spike/scripts/e2e_reliability.mjs --auto-server
 import { chromium } from 'playwright-core';
@@ -146,6 +146,23 @@ try {
   if (altErr === 0) {
     check('ALT Ea 输出', (await card.locator('text=Ea (活化能 eV)').count()) > 0);
     check('ALT 各应力水平表渲染', (await card.locator('text=各应力水平拟合').count()) > 0);
+  }
+
+  // ── 诊断与优化子 tab（Pyodide + scipy，第 5 子标签）──
+  await card.locator('button', { hasText: '诊断与优化' }).first().click();
+  await page.waitForTimeout(300);
+  const optBtn = card.locator('button.demo-btn', { hasText: /运行诊断与优化/ });
+  check('诊断与优化按钮可用', await optBtn.isEnabled());
+  await optBtn.click();
+  const optPoll = await pollUntil(page, '参数生存模型置信区间');
+  check('诊断与优化完成', optPoll.hasText > 0 || optPoll.hasErr > 0);
+  const optErr = await card.locator('.error').count();
+  check('诊断与优化无报错', optErr === 0, optErr > 0 ? (await card.locator('.error').first().textContent()) ?? '' : '');
+  if (optErr === 0) {
+    check('参数 CI 段渲染', (await card.locator('text=参数生存模型置信区间').count()) > 0);
+    check('拟合优度段渲染', (await card.locator('text=拟合优度').count()) > 0);
+    check('最优更换周期段渲染', (await card.locator('text=最优预防性更换周期').count()) > 0);
+    check('可靠性增长段渲染', (await card.locator('text=可靠性增长').count()) > 0);
   }
 
   check('无页面级 JS 错误', errors.length === 0, errors.slice(0, 2).join(' | '));
