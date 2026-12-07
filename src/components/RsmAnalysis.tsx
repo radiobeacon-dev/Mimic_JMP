@@ -12,6 +12,8 @@
 // R 表达式结构已在 spike/scripts/probe_doe_csv.mjs 浏览器端 9/9 验证（rsm-analysis 段）。
 import { useCallback, useState } from 'react';
 import { getWebR } from '../lib/webrRuntime';
+import { genRsmAnalysisR } from '../lib/rScript';
+import RCodeModal from './RCodeModal';
 
 interface AnovaRow {
   term: string;
@@ -229,6 +231,7 @@ export default function RsmAnalysis() {
   const [status, setStatus] = useState<Status>('idle');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<RsmResult | null>(null);
+  const [rCodeOpen, setRCodeOpen] = useState(false);
 
   const runAnalysis = useCallback(async () => {
     setStatus('loading');
@@ -301,6 +304,9 @@ export default function RsmAnalysis() {
         </label>
         <button onClick={runAnalysis} disabled={status === 'loading'} className="demo-btn">
           {status === 'loading' ? '⏳ 分析中…' : '▶ 拟合响应面'}
+        </button>
+        <button onClick={() => setRCodeOpen(true)} className="demo-btn" style={{ background: 'var(--bg3, #333)' }}>
+          📝 查看 R 代码
         </button>
       </div>
 
@@ -382,6 +388,14 @@ export default function RsmAnalysis() {
           Demo：CCD 2 因子 + 凹曲面（最大驻点在域内），可对比真值 x₁≈-0.75、x₂≈-1。
         </p>
       )}
+
+      <RCodeModal
+        open={rCodeOpen}
+        onClose={() => setRCodeOpen(false)}
+        title={`RSM 响应面分析 · ${design.toUpperCase()} ${nFactors} 因子`}
+        code={genRsmAnalysisR({ design, nFactors, n0, response: 'y' })}
+        filename={`rsm_${design}_${nFactors}f`}
+      />
     </section>
   );
 }

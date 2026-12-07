@@ -12,8 +12,9 @@
 // 数据不进 R/Pyodide（架构原则①）——设计矩阵生成后导出 CSV 给用户。
 import { useState } from 'react';
 import { getWebR, type WebRHandle } from '../lib/webrRuntime';
+import { genDoEDesignR, describeDoEDesign, type DesignFamily, type DesignKind, type DesignParams } from '../lib/rScript';
+import RCodeModal from './RCodeModal';
 
-type DesignFamily = 'screening' | 'response';
 type ScreeningKind = 'full-factorial' | 'frf2' | 'pb' | 'dopt';
 type ResponseKind = 'ccd' | 'bbd';
 
@@ -22,97 +23,8 @@ const DESIGN_FAMILIES: { id: DesignFamily; label: string; hint: string }[] = [
   { id: 'response', label: '响应面', hint: 'CCD · Box-Behnken' },
 ];
 
-interface DesignParams {
-  factors: number;
-  levels: number;
-  runs: number;
-  replicates: number;
-}
 
 const INITIAL_PARAMS: DesignParams = { factors: 3, levels: 2, runs: 8, replicates: 0 };
-
-/**
- * 生成 R 代码片段，返回 { code, description }。
- */
-type DesignKind = ScreeningKind | ResponseKind;
-
-function makeRCode(
-  family: DesignFamily,
-  kind: DesignKind,
-  p: DesignParams,
-): { code: string; description: string } {
-  const varNames = Array.from({ length: p.factors }, (_, i) =>
-    String.fromCharCode(65 + i),
-  ).join(',');
-
-  // 约定：返回的 code 以「数据框 d」作为最后一条表达式的求值结果。
-  // 前端 generate() 会把它包进 local({...}) 再写 CSV，避免 write.csv 收到多语句。
-  switch (family) {
-    case 'screening': {
-      switch (kind as ScreeningKind) {
-        case 'full-factorial':
-          return {
-            // DoE.base 1.2-5（预置包）导出的是 fac.design，不是 full.factorial。
-            // 前者是「n 因子 × 指定水平向量」的通用全因子设计，本包无 full.factorial。
-            code: `suppressMessages(library(DoE.base));
-d <- as.data.frame(fac.design(nfactors=${p.factors}, nlevels=c(${Array.from({ length: p.factors }, () => p.levels).join(',')}), factor.names=c("${varNames.split(',').join('","')}")));
-d`,
-            description: `全因子 ${p.factors} 因子 × ${p.levels} 水平（${p.levels ** p.factors} runs）`,
-          };
-        case 'frf2':
-          return {
-            code: `suppressMessages(library(FrF2));
-d <- as.data.frame(FrF2(nruns=${p.runs}, nfactors=${p.factors}, factor.names=c("${varNames.split(',').join('","')}"),
-  randomize=FALSE));
-d`,
-            description: `FrF2 部分因子 ${p.runs} runs / ${p.factors} 因子`,
-          };
-        case 'pb':
-          return {
-            code: `suppressMessages(library(DoE.base));
-d <- as.data.frame(pb(nruns=${p.runs}, nfactors=${p.factors}, randomize=FALSE));
-d`,
-            description: `Plackett-Burman ${p.runs} runs / ${p.factors} 因子`,
-          };
-        case 'dopt':
-          return {
-            code: `suppressMessages(library(AlgDesign));
-set.seed(42);
-cand <- gen.factorial(levels=c(${Array.from({ length: p.factors }, () => p.levels).join(',')}), nVars=${p.factors});
-d <- optFederov(~., data=cand, nTrials=${p.runs}, criterion="D")$design;
-names(d) <- c("${varNames.split(',').join('","')}");
-d`,
-            description: `D-optimal ${p.runs} runs / ${p.factors} 因子`,
-          };
-      }
-      break;
-    }
-    case 'response': {
-      switch (kind as ResponseKind) {
-        case 'ccd':
-          return {
-            code: `suppressMessages(library(rsm));
-d <- as.data.frame(ccd(${p.factors}, n0=${p.replicates}, coding=list(
-${Array.from({ length: p.factors }, (_, i) => `  x${i + 1} ~ ${String.fromCharCode(65 + i)}`).join(',\n')}
-)));
-d`,
-            description: `CCD ${p.factors} 因子（n0=${p.replicates}）`,
-          };
-        case 'bbd':
-          return {
-            code: `suppressMessages(library(rsm));
-d <- as.data.frame(bbd(${p.factors}, n0=${p.replicates}, coding=list(
-${Array.from({ length: p.factors }, (_, i) => `  x${i + 1} ~ ${String.fromCharCode(65 + i)}`).join(',\n')}
-)));
-d`,
-            description: `Box-Behnken ${p.factors} 因子（n0=${p.replicates}）`,
-          };
-      }
-      break;
-    }
-  }
-  throw new Error(`不支持的设计类型：${family}/${kind}`);
-}
 
 interface DesignResult {
   /** R 生成的设计矩阵 CSV 字符串（含表头）。 */
@@ -131,6 +43,7 @@ export default function DoEPanel() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DesignResult | null>(null);
   const [webRInfo, setWebRInfo] = useState<{ initMs: number; rlibMounted: boolean; pkgCount: number } | null>(null);
+  const [rCodeOpen, setRCodeOpen] = useState(false);
 
   async function generate() {
     setStatus('loading');
@@ -139,7 +52,8 @@ export default function DoEPanel() {
       const handle: WebRHandle = await getWebR();
       setWebRInfo({ initMs: handle.initMs, rlibMounted: handle.rlibMounted, pkgCount: handle.pkgCount });
 
-      const { code, description } = makeRCode(family, kind, params);
+      const code = genDoEDesignR(family, kind, params);
+      const description = describeDoEDesign(family, kind, params);
       // webR 的 evalRString 只返回「求值结果打印到 stdout 的文本」，不捕获任意连接输出。
       // write.csv 默认写 file=""（stdout），故须包进 capture.output 才能把 CSV 行抓到返回值。
       // makeRCode 的 code 末尾求值出数据框 d，因此整体包进 local({...})，最后一条表达式
@@ -284,6 +198,9 @@ export default function DoEPanel() {
         <button onClick={generate} disabled={status === 'loading'} className="demo-btn">
           {status === 'loading' ? '⏳ 生成中…' : '▶ 生成设计'}
         </button>
+        <button onClick={() => setRCodeOpen(true)} className="demo-btn" style={{ background: 'var(--bg3, #333)' }}>
+          📝 查看 R 代码
+        </button>
       </div>
 
       {/* 错误 */}
@@ -331,6 +248,14 @@ export default function DoEPanel() {
           首次生成需要加载 webR 运行时（约 10-20 秒），之后复用单例。
         </p>
       )}
+
+      <RCodeModal
+        open={rCodeOpen}
+        onClose={() => setRCodeOpen(false)}
+        title={`DOE 设计 · ${describeDoEDesign(family, kind, params)}`}
+        code={genDoEDesignR(family, kind, params)}
+        filename={`doe_${family}_${kind}`}
+      />
     </section>
   );
 }

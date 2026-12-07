@@ -14,6 +14,8 @@
 // 所有计算走 webR（浏览器 R 运行时），不依赖 jsonlite（手工拼 JSON）。
 import { useCallback, useState } from 'react';
 import { getWebR } from '../lib/webrRuntime';
+import { genDoEAnalysisR } from '../lib/rScript';
+import RCodeModal from './RCodeModal';
 
 interface AnovaRow {
   term: string;
@@ -247,6 +249,7 @@ export default function DoEAnalysis() {
   const [status, setStatus] = useState<Status>('idle');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [rCodeOpen, setRCodeOpen] = useState(false);
 
   const runAnalysis = useCallback(async () => {
     setStatus('loading');
@@ -309,6 +312,9 @@ export default function DoEAnalysis() {
         </label>
         <button onClick={runAnalysis} disabled={status === 'loading'} className="demo-btn">
           {status === 'loading' ? '⏳ 分析中…' : '▶ 运行分析'}
+        </button>
+        <button onClick={() => setRCodeOpen(true)} className="demo-btn" style={{ background: 'var(--bg3, #333)' }}>
+          📝 查看 R 代码
         </button>
       </div>
 
@@ -383,6 +389,14 @@ export default function DoEAnalysis() {
           Demo 数据：16-run/4 因子 FrF2 + 真效应 A(3), B(2), C(−1.5), A:B(0.8)。
         </p>
       )}
+
+      <RCodeModal
+        open={rCodeOpen}
+        onClose={() => setRCodeOpen(false)}
+        title={`DOE 效应分析 · ${factors.length} 因子`}
+        code={genDoEAnalysisR({ factors, response: 'y', includeInteractions: true })}
+        filename={`doe_analysis_${factors.length}f`}
+      />
     </section>
   );
 }

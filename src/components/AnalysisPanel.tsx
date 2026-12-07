@@ -19,10 +19,12 @@ import {
 } from '../lib/stats';
 import { type SelectionStore, type SelectionSnapshot } from '../lib/selection';
 import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
+import { genAnalysisR, addHeader, type AnalysisKind as RAnalysisKind } from '../lib/rScript';
+import RCodeModal from './RCodeModal';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 
-type AnalysisKind = 'distribution' | 'fityx' | 'correlation' | 'box';
+type AnalysisKind = RAnalysisKind;
 
 const KINDS: { id: AnalysisKind; label: string }[] = [
   { id: 'distribution', label: 'Distribution' },
@@ -55,6 +57,7 @@ export default function AnalysisPanel({ store }: Props) {
   const [reg, setReg] = useState<LinearRegressionResult | null>(null);
   const [corr, setCorr] = useState<CorrelationResult | null>(null);
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
+  const [rCodeOpen, setRCodeOpen] = useState(false);
 
   useEffect(() => store.subscribe(setSnap), [store]);
   useEffect(() => {
@@ -191,6 +194,9 @@ export default function AnalysisPanel({ store }: Props) {
             {k.label}
           </button>
         ))}
+        <button onClick={() => setRCodeOpen(true)} className="demo-btn" style={{ background: 'var(--bg3, #333)' }}>
+          📝 查看 R 代码
+        </button>
       </div>
 
       {status === 'loading' && <p className="hint">正在加载表 {table}…</p>}
@@ -279,6 +285,14 @@ export default function AnalysisPanel({ store }: Props) {
           )}
         </div>
       )}
+
+      <RCodeModal
+        open={rCodeOpen}
+        onClose={() => setRCodeOpen(false)}
+        title={`基础统计 · ${KINDS.find((k) => k.id === kind)?.label ?? kind}`}
+        code={addHeader(genAnalysisR({ kind, y, x, table }), `Analysis: ${kind}`, { y, x, table })}
+        filename={`analysis_${kind}`}
+      />
     </section>
   );
 }
