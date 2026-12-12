@@ -667,6 +667,8 @@ json.dumps({"paramCI":paramCI,"gof":gof,"replacement":replacement,"duane":duane}
     }
   }
 
+  // 概率图 / QQ / PP 诊断（Pyodide + scipy，Phase 3 计划未覆盖项）
+
   const busy = status === 'loading';
   const needCovariate = sub === 'cox';
   const needStress = sub === 'alt';

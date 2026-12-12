@@ -41,6 +41,8 @@ interface CvRow {
 }
 
 interface RocCurve {
+  /** 所属模型（二分类：每模型一条；多分类：仅首个模型每类一条）。 */
+  model: string;
   label: string;
   fpr: number[];
   tpr: number[];
@@ -217,6 +219,8 @@ names = {a: build_model(a, is_cls) for a in selected}
 
 rows_out = []
 roc_out = []
+# 二分类：每模型一条 ROC（pos label）。多分类：仅采集首模型的每类曲线
+# （避免过多曲线难读），每类曲线用 OvR one-vs-rest 处理。
 for name, model in names.items():
     if is_cls:
         # 分类任务：只用 cross_val_predict → OoF predict_proba
@@ -229,14 +233,32 @@ for name, model in names.items():
         else:
             auc_val = float(roc_auc_score(y, proba, multi_class='ovr', average='macro'))
         row = {"model": name, "scores": [auc_val], "mean": auc_val, "std": 0.0, "auc": auc_val}
-        # 首个模型采集 ROC 曲线（画图用），每类一条，最多 4 类
-        if name == selected[0]:
-            for ci, c in enumerate(classes[:4]):
-                fpr, tpr, _ = roc_curve(y, proba[:, ci], pos_label=c)
-                roc_out.append({"label": f"class {c}",
-                                "fpr": [float(v) for v in fpr],
-                                "tpr": [float(v) for v in tpr],
-                                "auc": float(sk_auc(fpr, tpr))})
+        # 每个模型采集一条宏平均 ROC 曲线（二分类直接；多分类 OvR 宏平均插值）
+        if len(classes) == 2:
+            fpr, tpr, _ = roc_curve(y, proba[:, 1], pos_label=classes[1])
+            roc_out.append({"model": name, "label": name,
+                            "fpr": [float(v) for v in fpr],
+                            "tpr": [float(v) for v in tpr],
+                            "auc": float(sk_auc(fpr, tpr))})
+        else:
+            # OvR 宏平均：每类一条曲线在公共 fpr 网格上插值取平均
+            fpr_grid = np.linspace(0.0, 1.0, 200)
+            tprs = []
+            aucs = []
+            for ci, c in enumerate(classes):
+                yb = (y == c).astype(int)
+                fpr_i, tpr_i, _ = roc_curve(yb, proba[:, ci], pos_label=1)
+                tpr_i2 = np.interp(fpr_grid, fpr_i, tpr_i)
+                tpr_i2[0] = 0.0
+                tprs.append(tpr_i2)
+                aucs.append(float(sk_auc(fpr_i, tpr_i)))
+            mean_tpr = np.mean(tprs, axis=0)
+            mean_tpr[0] = 0.0
+            mean_tpr[-1] = 1.0
+            roc_out.append({"model": name, "label": name,
+                            "fpr": [float(v) for v in fpr_grid],
+                            "tpr": [float(v) for v in mean_tpr],
+                            "auc": float(np.mean(aucs))})
     else:
         # 回归任务：用 cross_validate(r2)，无 multi_class 问题。
         cv = cross_validate(model, X, y, cv=kfold, scoring='r2')
@@ -386,11 +408,12 @@ json.dumps(_sanitize(result))
             </div>
           </div>
 
-          {/* ROC 曲线（分类且首个模型有曲线） */}
+          {/* ROC 曲线（分类：每模型一条宏平均/二分类曲线） */}
           {result.roc && result.roc.length > 0 && (
             <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.75rem', marginTop: '0.75rem' }}>
               <p className="note" style={{ margin: '0 0 0.4rem' }}>
-                ROC 曲线（{result.rows[0].model} · 首个模型 · OvR 每类一条 · 对角线 = 随机）
+                ROC 曲线（每模型一条{result.task === 'classification' && result.classes && result.classes.length > 2
+                  ? ' · OvR 宏平均' : ' · 正类'} · 对角线 = 随机）
               </p>
               <RocChart curves={result.roc} />
             </div>
@@ -401,32 +424,64 @@ json.dumps(_sanitize(result))
   );
 }
 
-/** ROC 曲线 SVG：多类各一条线 + 对角线。 */
-function RocChart({ curves }: { curves: RocCurve[] }) {
-  const W = 360, H = 300, PAD = 30;
-  const y = (v: number) => H - PAD - v * (H - PAD * 2);
-  const x = (v: number) => PAD + v * (W - PAD * 2);
+/** 曲线配色 fallback（--viz-series-N 未定义时兜底；与项目其他图表一致）。 */
+const SERIES_FALLBACK = ['#5aa9ff', '#ff7b72', '#61c554', '#e5c07b', '#c678dd', '#56b6c2', '#d19a66', '#98c379', '#e06c75'];
 
+/** ROC 曲线 SVG：每模型一条曲线 + 对角线 + 网格 + 刻度 + AUC 图例。 */
+function RocChart({ curves }: { curves: RocCurve[] }) {
+  const W = 420, H = 340, PAD_L = 42, PAD_R = 12, PAD_T = 16, PAD_B = 40;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+  const y = (v: number) => PAD_T + (1 - v) * plotH;
+  const x = (v: number) => PAD_L + v * plotW;
+
+  // 网格 + 刻度（0, 0.2, ..., 1.0）
+  const ticks = [0, 0.2, 0.4, 0.6, 0.8, 1.0];
+  const grid = ticks.map((t) => (
+    <g key={t}>
+      <line x1={x(t)} y1={PAD_T} x2={x(t)} y2={PAD_T + plotH} stroke="var(--border, #444)" strokeWidth={0.5} opacity={0.35} />
+      <line x1={PAD_L} y1={y(t)} x2={PAD_L + plotW} y2={y(t)} stroke="var(--border, #444)" strokeWidth={0.5} opacity={0.35} />
+      <text x={x(t)} y={PAD_T + plotH + 14} fontSize={9} fill="#888" textAnchor="middle">{t.toFixed(1)}</text>
+      <text x={PAD_L - 8} y={y(t) + 3} fontSize={9} fill="#888" textAnchor="end">{t.toFixed(1)}</text>
+    </g>
+  ));
+
+  // 对角线
   const diag = `M${x(0)},${y(0)} L${x(1)},${y(1)}`;
+
+  // 每条模型曲线 + 曲线下 AUC 阴影
   const paths = curves.map((c, i) => {
     const d = c.fpr.map((f, j) => `${j === 0 ? 'M' : 'L'}${x(f).toFixed(1)},${y(c.tpr[j]).toFixed(1)}`).join(' ');
-    const color = `var(--viz-series-${(i % 6) + 1}, hsl(${(i * 55 + 200) % 360}, 65%, 60%))`;
-    return { d, color, c };
+    const color = `var(--viz-series-${(i % 9) + 1}, ${SERIES_FALLBACK[i % SERIES_FALLBACK.length]})`;
+    const area = `${d} L${x(1)},${y(0)} L${x(0)},${y(0)} Z`;
+    return { d, color, area, c };
   });
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: 360 }} role="img" aria-label="ROC 曲线">
-      <path d={diag} stroke="#888" strokeDasharray="4,4" fill="none" />
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: 420 }} role="img" aria-label="ROC 曲线">
+      {grid}
+      <path d={diag} stroke="#888" strokeDasharray="4,4" fill="none" strokeWidth={1} />
+      {/* AUC 填充（半透明） */}
       {paths.map((p, i) => (
-        <path key={i} d={p.d} stroke={p.color} strokeWidth={2} fill="none" />
+        <path key={`a${i}`} d={p.area} fill={p.color} opacity={0.07} stroke="none" />
       ))}
-      <text x={PAD} y={H - 8} fontSize={10} fill="#888">1 - 特异度 (FPR)</text>
-      <text x={8} y={PAD - 4} fontSize={10} fill="#888">敏感度 (TPR)</text>
       {paths.map((p, i) => (
-        <text key={i} x={W - PAD - 90} y={PAD + i * 14} fontSize={10} fill={p.color}>
-          {p.c.label} (AUC={p.c.auc.toFixed(3)})
-        </text>
+        <path key={`c${i}`} d={p.d} stroke={p.color} strokeWidth={2} fill="none" />
       ))}
+      {/* 坐标轴标题 */}
+      <text x={PAD_L + plotW / 2} y={H - 6} fontSize={10} fill="#888" textAnchor="middle">1 - 特异度 (FPR)</text>
+      <text x={14} y={PAD_T + plotH / 2} fontSize={10} fill="#888" textAnchor="middle" transform={`rotate(-90 14 ${PAD_T + plotH / 2})`}>敏感度 (TPR)</text>
+      {/* 图例 */}
+      <g>
+        {paths.map((p, i) => (
+          <g key={`l${i}`} transform={`translate(${PAD_L + 4}, ${PAD_T + 6 + i * 15})`}>
+            <line x1={0} y1={0} x2={18} y2={0} stroke={p.color} strokeWidth={2.5} />
+            <text x={24} y={3.5} fontSize={10} fill="#bbb">
+              {p.c.label} (AUC={p.c.auc.toFixed(3)})
+            </text>
+          </g>
+        ))}
+      </g>
     </svg>
   );
 }

@@ -24,6 +24,7 @@ import ModelComparePanel from './components/ModelComparePanel';
 import AdvancedModelPanel from './components/AdvancedModelPanel';
 import ScreeningPanel from './components/ScreeningPanel';
 import ReliabilityPanel from './components/ReliabilityPanel';
+import ReliabilityAdvancedPanel from './components/ReliabilityAdvancedPanel';
 import TimeSeriesPanel from './components/TimeSeriesPanel';
 
 const MODULES = [
@@ -288,7 +289,10 @@ export default function App() {
         )}
 
         {tab === 'reliability' && (
-          <ReliabilityPanel />
+          <>
+            <ReliabilityPanel />
+            <ReliabilityAdvancedPanel />
+          </>
         )}
 
         {tab === 'doe' && (
