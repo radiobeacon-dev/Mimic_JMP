@@ -42,3 +42,7 @@ src-tauri/.cargo/config.toml
 # WebView2 运行时数据目录（Chromium profile/cache，由 run-mimic.ps1 指向 webview-data/）
 # 本机运行时缓存，绝不入库（含 Cache/Cookies/Crashpad 等大量二进制）
 webview-data/
+
+# 桌面打包日志（tools/build-desktop.ps1 产物，本机调试用）
+tools/build-full.log
+tools/build-desktop.log
