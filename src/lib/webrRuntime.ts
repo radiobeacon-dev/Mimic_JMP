@@ -62,8 +62,10 @@ export function getWebR(): Promise<WebRHandle> {
     const t0 = performance.now();
 
     // 惰性动态 import：webr 本体 + vfs 约 46MB，不进主 bundle，按需加载。
-    // 用变量绕过 tsc 静态模块解析（/webr/webr.mjs 无类型声明，运行时从 public/ 提供）。
-    const webrModulePath = '/webr/webr.mjs';
+    // 坑（ml.md 坑 5 同源，pyodideRuntime 已踩）：常量路径会被 esbuild 折叠成字面量，
+    // Vite import-analysis 追加 `?import` 把 public/ 静态文件拖进转换管道 → 500。
+    // @vite-ignore 对可静态求值的拼接失效；正解 = 依赖 window.location 的运行时 URL。
+    const webrModulePath = new URL('webr.mjs', `${window.location.origin}/webr/`).href;
     const { WebR } = (await import(/* @vite-ignore */ webrModulePath)) as {
       WebR: new (opts: { baseUrl: string }) => WebRInstance;
     };

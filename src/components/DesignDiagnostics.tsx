@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// DOE 设计诊断子面板 —— 别名结构 + Taguchi 参数设计 + 设计矩阵导出。
+// DOE 设计诊断子面板 —— 别名结构 + GWLP + Taguchi 参数设计 + 设计矩阵导出。
 // 对应 DEVELOPMENT_PLAN.md §Phase 2「DOE 设计向导」剩余：
 //   · 设计诊断：别名结构表（aliasprint 的 legend/main/fi2）、设计矩阵、运行表导出
+//   · GWLP 广义字长模式 + 广义分辨率（纯 JS 内核 src/lib/doe/gwlp.ts，golden 钉值）
 //   · Taguchi 参数设计（DoE.base::oa.design 正交表 + param.design 内外表）
 //
-// 全部走 webR（浏览器 R 运行时），不依赖 jsonlite（手工拼 JSON）。
+// 别名/Taguchi 走 webR（浏览器 R 运行时），不依赖 jsonlite（手工拼 JSON）。
+// GWLP：webR 仅输出设计矩阵 CSV，字长计算全部在 JS 内核（与单测同源）。
 // R 结构已在 Node 侧验证（dbg_alias/dbg_param）：
 //   · aliasprint(FrF2) 返回 $legend/$main/$fi2（fi2 如 "AB=CD"）
 //   · oa.design(factor.names=list(A=c(-1,0,1),...)) 生成 L9 正交表（9 行）
@@ -13,6 +15,8 @@
 //   · fac.design nlevels 必须正整数（水平数），最少 2 因子；nlevels 不能是水平值
 import { useState } from 'react';
 import { getWebR } from '../lib/webrRuntime';
+import { gwlp } from '../lib/doe/gwlp';
+import type { GwlpResult } from '../lib/doe/gwlp';
 
 interface AliasResult {
   legend: string[];
@@ -25,10 +29,26 @@ interface DiagResult {
   designCsv: string | null;
   rows: number;
   description: string;
+  gwlp?: GwlpResult;
 }
 
 type Status = 'idle' | 'loading' | 'ready' | 'error';
-type DiagMode = 'alias' | 'taguchi';
+type DiagMode = 'alias' | 'gwlp' | 'taguchi';
+
+/** CSV（write.csv 输出，含引号表头）→ 数值矩阵。因子列全部按数值读入。 */
+function parseCsvMatrix(csv: string): { names: string[]; mat: number[][] } {
+  const lines = csv.trim().split('\n');
+  const parseLine = (l: string) => l.split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+  const names = parseLine(lines[0]);
+  const mat: number[][] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cells = parseLine(lines[i]);
+    const row = cells.map(Number);
+    if (row.some((v) => !Number.isFinite(v))) continue;
+    mat.push(row);
+  }
+  return { names, mat };
+}
 
 export default function DesignDiagnostics() {
   const [mode, setMode] = useState<DiagMode>('alias');
@@ -47,7 +67,29 @@ export default function DesignDiagnostics() {
     try {
       const handle = await getWebR();
 
-      if (mode === 'alias') {
+      if (mode === 'gwlp') {
+        // GWLP：webR 只要设计矩阵；字长全在 JS 内核（golden 同源实现）
+        const nf = factors;
+        const nr = runs;
+        const rExpr = `local({
+  suppressMessages(library(FrF2));
+  d <- FrF2(nruns=${nr}, nfactors=${nf}, randomize=FALSE);
+  csv <- paste(capture.output(write.csv(as.data.frame(d), row.names=FALSE)), collapse="\\n");
+  csv
+})`;
+        const out = await handle.webR.evalRString(rExpr);
+        const j = { csv: out };
+        const { mat } = parseCsvMatrix(j.csv);
+        if (mat.length < 4) throw new Error('设计矩阵行数不足');
+        const g = gwlp({ matrix: mat });
+        setResult({
+          alias: null,
+          designCsv: j.csv,
+          rows: mat.length,
+          description: `FrF2 ${nr} runs / ${nf} 因子 · GWLP 广义字长模式`,
+          gwlp: g,
+        });
+      } else if (mode === 'alias') {
         // 别名结构：FrF2 部分因子（需 2 的幂次 runs）
         const nf = factors;
         const nr = runs;
@@ -60,17 +102,20 @@ export default function DesignDiagnostics() {
   mainjson <- paste(sapply(a$main, function(s) paste0('"', paste(s, collapse=" "), '"')), collapse=",");
   fi2json <- paste(sapply(a$fi2, function(s) paste0('"', paste(s, collapse=" "), '"')), collapse=",");
   legendjson <- paste(sapply(names(a$legend), function(n) paste0('"', n, '"')), collapse=",");
-  # 设计矩阵 CSV（用 capture.output 抓）
-  csv <- paste(capture.output(write.csv(as.data.frame(d), row.names=FALSE)), collapse="\\\\n");
-  paste0('{"alias":{"legend":[', legendjson, '],"main":[', mainjson, '],"fi2":[', fi2json, ']},',
-    '"csv":', q(csv), '}')
+  # 只返回别名三元组；设计矩阵 CSV 单独取（write.csv 含内嵌引号，拼进 JSON 会炸）
+  paste0('{"legend":[', legendjson, '],"main":[', mainjson, '],"fi2":[', fi2json, ']}')
 })`;
         const out = await handle.webR.evalRString(rExpr);
-        const j = JSON.parse(out.trim());
+        const aliasObj = JSON.parse(out.trim()) as AliasResult;
+        const aliasCsv = await handle.webR.evalRString(`local({
+  suppressMessages(library(FrF2));
+  d <- FrF2(nruns=${nr}, nfactors=${nf}, factor.names=c("${varNames}"), randomize=FALSE);
+  paste(capture.output(write.csv(as.data.frame(d), row.names=FALSE)), collapse="\\n")
+})`);
         setResult({
-          alias: j.alias,
-          designCsv: j.csv,
-          rows: j.csv.trim().split('\n').length - 1,
+          alias: aliasObj,
+          designCsv: aliasCsv,
+          rows: aliasCsv.trim().split('\n').length - 1,
           description: `FrF2 ${nr} runs / ${nf} 因子`,
         });
       } else {
@@ -83,15 +128,13 @@ export default function DesignDiagnostics() {
   outer <- fac.design(nfactors=${Math.max(outerFactors, 2)}, nlevels=c(${Array.from({ length: Math.max(outerFactors, 2) }, () => 2).join(',')}), factor.names=c(${Array.from({ length: Math.max(outerFactors, 2) }, (_, i) => `"N${i + 1}"`).join(',')}), randomize=FALSE);
   pd <- param.design(inner=inner, outer=outer, replications=1, randomize=FALSE);
   df <- as.data.frame(pd);
-  csv <- paste(capture.output(write.csv(df, row.names=FALSE)), collapse="\\\\n");
-  paste0('{"csv":', paste0('"', csv, '"'), '}')
+  paste(capture.output(write.csv(df, row.names=FALSE)), collapse="\\n")
 })`;
         const out = await handle.webR.evalRString(rExpr);
-        const j = JSON.parse(out.trim());
         setResult({
           alias: null,
-          designCsv: j.csv,
-          rows: j.csv.trim().split('\n').length - 1,
+          designCsv: out,
+          rows: out.trim().split('\n').length - 1,
           description: `Taguchi 内表 L${levels * levels} (${innerFactors} 因子 ${levels} 水平) × 外表 ${Math.pow(2, outerFactors)} (${outerFactors} 噪声因子)`,
         });
       }
@@ -108,7 +151,7 @@ export default function DesignDiagnostics() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = mode === 'alias' ? 'frf2_design.csv' : 'taguchi_design.csv';
+    a.download = mode === 'taguchi' ? 'taguchi_design.csv' : 'frf2_design.csv';
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -121,7 +164,7 @@ export default function DesignDiagnostics() {
     <section className="card wide">
       <h2>
         DOE 设计诊断{' '}
-        <span className="note">别名结构 · Taguchi 参数设计 · 设计矩阵导出</span>
+        <span className="note">别名结构 · GWLP 字长模式 · Taguchi 参数设计 · 设计矩阵导出</span>
       </h2>
 
       {/* 模式 */}
@@ -131,6 +174,10 @@ export default function DesignDiagnostics() {
           <strong>别名结构</strong> <span className="note">FrF2 部分因子</span>
         </label>
         <label style={{ display: 'flex', alignItems: 'center', gap: '0.3em' }}>
+          <input type="radio" name="dmode" checked={mode === 'gwlp'} onChange={() => setMode('gwlp')} />
+          <strong>GWLP 字长模式</strong> <span className="note">广义分辨率 · GMA</span>
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '0.3em' }}>
           <input type="radio" name="dmode" checked={mode === 'taguchi'} onChange={() => setMode('taguchi')} />
           <strong>Taguchi 参数设计</strong> <span className="note">内表 × 外表</span>
         </label>
@@ -138,7 +185,7 @@ export default function DesignDiagnostics() {
 
       {/* 参数 */}
       <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
-        {mode === 'alias' ? (
+        {(mode === 'alias' || mode === 'gwlp') ? (
           <>
             <label>因子数：<input type="number" min={3} max={15} value={factors} onChange={(e) => setFactors(+e.target.value)} style={{ width: '4em' }} /></label>
             <label>Runs：<input type="number" min={4} max={128} value={runs} onChange={(e) => setRuns(+e.target.value)} style={{ width: '4em' }} /></label>
@@ -162,6 +209,52 @@ export default function DesignDiagnostics() {
           <p className="hint" style={{ marginTop: '0.5rem' }}>
             {result.description} · {result.rows} 行 · <button onClick={exportCsv} className="demo-btn" style={{ padding: '0.1em 0.6em' }}>⬇ 导出 CSV</button>
           </p>
+
+          {/* GWLP 字长模式表 */}
+          {result.gwlp && (
+            <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.5rem', marginTop: '0.5rem' }}>
+              <p style={{ margin: '0 0 0.4rem', fontSize: '0.82rem' }}>
+                <strong>广义字长模式（GWLP · Xu &amp; Wu 2001）</strong>{' '}
+                <span className="note">分辨率 {result.gwlp.resolution} · 广义分辨率 {result.gwlp.generalizedResolution.toFixed(2)} · A₀=1</span>
+              </p>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="modules" style={{ fontSize: '0.78rem' }}>
+                  <thead>
+                    <tr>
+                      <th>字长阶 j</th>
+                      {result.gwlp.a.slice(1).map((_, i) => <th key={i}>A{i + 1}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>标准值（Σ|χ|²/N²）</td>
+                      {result.gwlp.a.slice(1).map((v, i) => (
+                        <td key={i} style={i + 1 === result.gwlp!.resolution ? { color: 'var(--viz-series-1, #5aa9ff)', fontWeight: 700 } : undefined}>
+                          {v < 1e-10 ? '0' : v.toFixed(4)}
+                        </td>
+                      ))}
+                    </tr>
+                    <tr>
+                      <td>平均别名（÷分量数）</td>
+                      {result.gwlp.aNorm.slice(1).map((v, i) => (
+                        <td key={i}>{v < 1e-10 ? '0' : v.toFixed(4)}</td>
+                      ))}
+                    </tr>
+                    <tr>
+                      <td>max|χ|/N（最坏混叠）</td>
+                      {result.gwlp.jMax.slice(1).map((v, i) => (
+                        <td key={i}>{v < 1e-10 ? '0' : v.toFixed(4)}</td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p style={{ margin: '0.4rem 0 0', fontSize: '0.74rem', color: 'var(--fg3, #888)' }}>
+                A₁…A{result.gwlp.resolution - 1} = 0 ⇔ 强度 {result.gwlp.resolution - 1}（正交性）；A₃ 起非零 = 主效应与 {result.gwlp.resolution - 1 >= 2 ? `${result.gwlp.resolution - 1} 因子交互` : '更低阶'} 的混叠总量。
+                广义分辨率 {result.gwlp.generalizedResolution.toFixed(2)}：正则设计取整数，非正则（如 PB）介于 r 与 r+1 之间，越接近 r+1 投影性质越好。
+              </p>
+            </div>
+          )}
 
           {/* 别名结构表 */}
           {result.alias && (
@@ -202,7 +295,7 @@ export default function DesignDiagnostics() {
 
       {!result && status === 'idle' && (
         <p className="hint" style={{ marginTop: '0.5rem' }}>
-          选择「别名结构」查 FrF2 部分因子的混叠（谁与谁混在一起），或「Taguchi 参数设计」生成内表（控制因子）× 外表（噪声因子）的稳健设计。
+          选择「别名结构」查 FrF2 部分因子的混叠（谁与谁混在一起），「GWLP 字长模式」看广义字长 / 广义分辨率（Xu-Wu GMA 判据），或「Taguchi 参数设计」生成内表（控制因子）× 外表（噪声因子）的稳健设计。
         </p>
       )}
     </section>

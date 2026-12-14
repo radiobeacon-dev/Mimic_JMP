@@ -64,8 +64,8 @@ try {
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 15000 });
   await page.waitForTimeout(3000);
 
-  // 菜单 Profiler 按钮
-  const profBtn = page.locator('.menu-tab.profiler-btn');
+  // 菜单 Profiler 按钮（存在两个 .profiler-btn：单响应 + 多响应，按 data-tab 定位单响应）
+  const profBtn = page.locator('.menu-tab.profiler-btn[data-tab="profiler"]');
   check('Profiler 菜单按钮可见', await profBtn.isVisible());
   check('弹窗初始未打开', (await page.locator('.modal-dialog').count()) === 0);
 

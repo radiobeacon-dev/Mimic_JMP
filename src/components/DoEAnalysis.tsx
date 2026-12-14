@@ -16,6 +16,7 @@ import { useCallback, useState } from 'react';
 import { getWebR } from '../lib/webrRuntime';
 import { genDoEAnalysisR } from '../lib/rScript';
 import RCodeModal from './RCodeModal';
+import CubePlot from './CubePlot';
 
 interface AnovaRow {
   term: string;
@@ -33,6 +34,9 @@ interface AnalysisResult {
   lenth_pse: number;
   r2: number;
   anova: AnovaRow[];
+  /** 设计 + 响应原值（立方体图数据源，纯 JS 侧） */
+  factorCols: Record<string, number[]>;
+  y: number[];
 }
 
 type Status = 'idle' | 'loading' | 'ready' | 'error';
@@ -250,6 +254,8 @@ export default function DoEAnalysis() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [rCodeOpen, setRCodeOpen] = useState(false);
+  // 立方体图三因子选择（分析完成后从 result.factorCols 键里选）
+  const [cubeSel, setCubeSel] = useState<[number, number, number]>([0, 1, 2]);
 
   const runAnalysis = useCallback(async () => {
     setStatus('loading');
@@ -285,7 +291,28 @@ export default function DoEAnalysis() {
       const rExpr = buildAnalysisR(fctList);
       const json = await handle.webR.evalRString(rExpr);
       const parsed = JSON.parse(json.trim());
-      setResult(parsed);
+      // 3. 立方体图数据源：拉设计矩阵 + y（CSV → JS 解析，纯函数侧计算）
+      const csvOut = await handle.webR.evalRString(`local({
+  cols <- c("${fctList.join('","')}", "y");
+  csv <- paste(capture.output(write.csv(d[, cols, drop = FALSE], row.names = FALSE)), collapse = "\\n");
+  csv
+})`);
+      const lines = csvOut.trim().split('\n');
+      const parseLine = (l: string) => l.split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+      const names = parseLine(lines[0]);
+      const factorCols: Record<string, number[]> = {};
+      const yArr: number[] = [];
+      for (const nm of fctList) factorCols[nm] = [];
+      for (let i = 1; i < lines.length; i++) {
+        const cells = parseLine(lines[i]);
+        names.forEach((nm, ci) => {
+          const v = Number(cells[ci]);
+          if (!Number.isFinite(v)) return;
+          if (nm === 'y') yArr.push(v);
+          else if (factorCols[nm]) factorCols[nm].push(v);
+        });
+      }
+      setResult({ ...parsed, factorCols, y: yArr });
       setStatus('ready');
     } catch (e) {
       setStatus('error');
@@ -346,6 +373,44 @@ export default function DoEAnalysis() {
           {/* 半正态 */}
           <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.5rem' }}>
             <HalfNormalSVG effects={{ ...result.main_effects, ...result.interactions }} sig={result.significant} pse={result.lenth_pse} />
+          </div>
+          {/* 立方体图：三因子联合效应 */}
+          <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.5rem' }}>
+            {(() => {
+              const keys = Object.keys(result.factorCols);
+              if (keys.length < 3 || result.y.length === 0) {
+                return <p className="hint">立方体图需要 ≥ 3 个因子。当前 {keys.length} 个。</p>;
+              }
+              const idx = cubeSel.map((v) => Math.min(Math.max(v, 0), keys.length - 1));
+              const [i0, i1, i2] = idx;
+              if (i0 === i1 || i0 === i2 || i1 === i2) {
+                return <p className="hint">请在下方选择 3 个不同因子。</p>;
+              }
+              const names: [string, string, string] = [keys[i0], keys[i1], keys[i2]];
+              return (
+                <>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.3rem' }}>
+                    <span style={{ fontSize: '0.78rem' }}>立方体图因子：</span>
+                    {[0, 1, 2].map((slot) => (
+                      <select key={slot} value={idx[slot]} style={{ fontSize: '0.78rem' }}
+                        onChange={(e) => {
+                          const v = +e.target.value;
+                          const next = [...idx] as [number, number, number];
+                          const clash = next.findIndex((x, xi) => xi !== slot && x === v);
+                          if (clash >= 0) next[clash] = next[slot]; // 撞车 → 与对方交换
+                          next[slot] = v;
+                          setCubeSel(next);
+                        }}>
+                        {keys.map((k, ki) => <option key={k} value={ki}>{k}</option>)}
+                      </select>
+                    ))}
+                  </div>
+                  <CubePlot names={names}
+                    cols={[result.factorCols[names[0]], result.factorCols[names[1]], result.factorCols[names[2]]]}
+                    y={result.y} title={`立方体图 · ${names.join(' / ')}`} />
+                </>
+              );
+            })()}
           </div>
           {/* ANOVA 表 */}
           <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.5rem' }}>
