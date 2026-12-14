@@ -15,14 +15,22 @@ import { getWebR, type WebRHandle } from '../lib/webrRuntime';
 import { genDoEDesignR, describeDoEDesign, type DesignFamily, type DesignKind, type DesignParams } from '../lib/rScript';
 import { generateDsd, genDsdR, type DsdFactor, type DsdDesign } from '../lib/doe/dsd';
 import { findConferenceOrder } from '../lib/doe/conferenceMatrix';
+import {
+  generateCustomDesign, assembleCustomDesign, genCustomDesignR, normalizeCustomFactors,
+  buildTermSpecs, termColumnCount, customAlgDesignRExpr, parseDesignCsv, shuffleDesignRows,
+  decodeCodedDesign,
+  type CustomFactor, type CustomFactorType, type CustomDesignResult,
+} from '../lib/doe/custom';
 import RCodeModal from './RCodeModal';
 
 type ScreeningKind = 'full-factorial' | 'frf2' | 'pb' | 'dopt' | 'dsd';
 type ResponseKind = 'ccd' | 'bbd';
+type PanelFamily = DesignFamily | 'custom';
 
-const DESIGN_FAMILIES: { id: DesignFamily; label: string; hint: string }[] = [
+const DESIGN_FAMILIES: { id: PanelFamily; label: string; hint: string }[] = [
   { id: 'screening', label: '筛选设计', hint: '全因子 · FrF2 · PB' },
   { id: 'response', label: '响应面', hint: 'CCD · Box-Behnken' },
+  { id: 'custom', label: '自定义设计', hint: '候选集 · D/I-optimal' },
 ];
 
 
@@ -62,8 +70,37 @@ function toDsdFactors(rows: DsdFactorRow[]): DsdFactor[] {
 
 const DSD_FACTOR_COLORS = ['#5aa9ff', '#ffb454', '#6fd47a', '#e06c9f', '#b48cf2', '#4fd1c5'];
 
+// ---- Custom Design 因子编辑行 ----
+interface CustomFactorRow {
+  name: string;
+  type: CustomFactorType;
+  low: string;
+  high: string;
+  values: string; // 离散数值：逗号分隔
+  labels: string; // 分类：逗号分隔
+}
+
+function customDefaults(name: string): CustomFactorRow {
+  return { name, type: 'continuous', low: '', high: '', values: '', labels: '' };
+}
+
+function toCustomFactors(rows: CustomFactorRow[]): CustomFactor[] {
+  return rows.map((r, i) => {
+    const name = r.name.trim() || `F${i + 1}`;
+    if (r.type === 'continuous') {
+      return { name, type: 'continuous', low: Number(r.low), high: Number(r.high) };
+    }
+    if (r.type === 'discrete') {
+      const values = r.values.split(/[,，\s]+/).filter((s) => s !== '').map(Number);
+      return { name, type: 'discrete', values };
+    }
+    const labels = r.labels.split(/[,，\s]+/).filter((s) => s !== '');
+    return { name, type: 'categorical', labels };
+  });
+}
+
 export default function DoEPanel() {
-  const [family, setFamily] = useState<DesignFamily>('screening');
+  const [family, setFamily] = useState<PanelFamily>('screening');
   const [kind, setKind] = useState<DesignKind | ScreeningKind>('frf2');
   const [params, setParams] = useState<DesignParams>(INITIAL_PARAMS);
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
@@ -78,8 +115,21 @@ export default function DoEPanel() {
   const [dsdCenter, setDsdCenter] = useState(0);
   const [dsdRandomize, setDsdRandomize] = useState(true);
   const [dsdDesign, setDsdDesign] = useState<DsdDesign | null>(null);
+  // ---- Custom Design（JS 坐标交换 + R AlgDesign 双引擎）----
+  const [cdFactors, setCdFactors] = useState<CustomFactorRow[]>([
+    { ...customDefaults('A'), low: '', high: '' },
+    { ...customDefaults('B'), low: '', high: '' },
+    { ...customDefaults('C'), low: '', high: '' },
+  ]);
+  const [cdInteractions, setCdInteractions] = useState(false);
+  const [cdQuadratic, setCdQuadratic] = useState(false);
+  const [cdRuns, setCdRuns] = useState(12);
+  const [cdEngine, setCdEngine] = useState<'js' | 'r'>('js');
+  const [cdRandomize, setCdRandomize] = useState(true);
+  const [customDesign, setCustomDesign] = useState<CustomDesignResult | null>(null);
 
-  const isDsd = kind === 'dsd';
+  const isDsd = family === 'screening' && kind === 'dsd';
+  const isCustom = family === 'custom';
 
   function generateDsdLocal() {
     setStatus('loading');
@@ -101,7 +151,52 @@ export default function DoEPanel() {
     }
   }
 
+  function buildCustomOptions() {
+    const factors = toCustomFactors(cdFactors);
+    normalizeCustomFactors(factors); // 早失败：给用户级错误消息
+    return {
+      factors,
+      model: { interactions: cdInteractions, quadratic: cdQuadratic },
+      runs: cdRuns,
+      seed: 42,
+      randomize: cdRandomize,
+    };
+  }
+
+  async function generateCustom() {
+    setStatus('loading');
+    setError(null);
+    try {
+      const opts = buildCustomOptions();
+      if (cdEngine === 'js') {
+        const design = generateCustomDesign(opts);
+        setCustomDesign(design);
+        setResult({ csv: design.csv, rows: design.runs, description: design.description });
+        setStatus('ready');
+        return;
+      }
+      // R 引擎：AlgDesign optFederov（ Federov 交换，与 JS 坐标交换独立实现）
+      const handle: WebRHandle = await getWebR();
+      setWebRInfo({ initMs: handle.initMs, rlibMounted: handle.rlibMounted, pkgCount: handle.pkgCount });
+      const csvOut = await handle.webR.evalRString(customAlgDesignRExpr(opts));
+      const norm = normalizeCustomFactors(opts.factors);
+      // AlgDesign 在编码空间跑（±1 对称），回译实际值 + snap 消除浮点漂移
+      let designRows = decodeCodedDesign(parseDesignCsv(csvOut, norm.length), norm);
+      // AlgDesign 输出按选点顺序，随机化在 JS 侧按 seed 确定性打乱
+      if (cdRandomize) designRows = shuffleDesignRows(designRows, (opts.seed ?? 42) ^ 0x5bf03635);
+      const design = assembleCustomDesign(opts, designRows, 'r');
+      setCustomDesign(design);
+      setResult({ csv: design.csv, rows: design.runs, description: design.description });
+      setStatus('ready');
+    } catch (e) {
+      setStatus('error');
+      setCustomDesign(null);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function generate() {
+    if (isCustom) { await generateCustom(); return; }
     if (isDsd) { generateDsdLocal(); return; }
     setStatus('loading');
     setError(null);
@@ -109,8 +204,8 @@ export default function DoEPanel() {
       const handle: WebRHandle = await getWebR();
       setWebRInfo({ initMs: handle.initMs, rlibMounted: handle.rlibMounted, pkgCount: handle.pkgCount });
 
-      const code = genDoEDesignR(family, kind, params);
-      const description = describeDoEDesign(family, kind, params);
+      const code = genDoEDesignR(family, kind as DesignKind, params);
+      const description = describeDoEDesign(family, kind as DesignKind, params);
       // webR 的 evalRString 只返回「求值结果打印到 stdout 的文本」，不捕获任意连接输出。
       // write.csv 默认写 file=""（stdout），故须包进 capture.output 才能把 CSV 行抓到返回值。
       // makeRCode 的 code 末尾求值出数据框 d，因此整体包进 local({...})，最后一条表达式
@@ -141,7 +236,7 @@ export default function DoEPanel() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `doe_${family}_${kind}.csv`;
+    a.download = isCustom ? 'custom_design.csv' : `doe_${family}_${kind}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -208,7 +303,7 @@ export default function DoEPanel() {
               checked={family === f.id}
               onChange={() => {
                 setFamily(f.id);
-                setKind(f.id === 'screening' ? 'frf2' : 'ccd');
+                setKind(f.id === 'screening' ? 'frf2' : f.id === 'response' ? 'ccd' : kind);
               }}
             />
             <span>
@@ -218,7 +313,8 @@ export default function DoEPanel() {
         ))}
       </div>
 
-      {/* 具体设计类型 */}
+      {/* 具体设计类型（自定义设计有独立编辑器，不显示按钮行） */}
+      {!isCustom && (
       <div className="form-row" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
         {availableKinds.map((k) => (
           <button
@@ -235,8 +331,126 @@ export default function DoEPanel() {
           </button>
         ))}
       </div>
+      )}
 
-      {/* 参数输入 */}
+      {/* Custom Design：因子定义编辑器 */}
+      {isCustom && (
+        <div style={{ marginTop: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.4rem', flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: '0.9rem' }}>因子（2–15 个：连续=低/高 → 3 点网格；离散=数值列表；分类=标签列表）</strong>
+            <button
+              className="demo-btn"
+              disabled={cdFactors.length >= 15}
+              data-testid="cd-add-factor"
+              onClick={() => setCdFactors([...cdFactors, customDefaults(String.fromCharCode(65 + cdFactors.length))])}
+            >＋ 添加因子</button>
+            <button
+              className="demo-btn"
+              disabled={cdFactors.length <= 2}
+              onClick={() => setCdFactors(cdFactors.slice(0, -1))}
+            >－ 删除末行</button>
+          </div>
+          <table className="modules" style={{ fontSize: '0.85rem' }}>
+            <thead>
+              <tr>
+                <th style={{ width: '3em' }}>#</th>
+                <th>名称</th>
+                <th>类型</th>
+                <th>水平定义</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cdFactors.map((f, i) => (
+                <tr key={i} data-testid={`cd-factor-${i}`}>
+                  <td style={{ color: DSD_FACTOR_COLORS[i % DSD_FACTOR_COLORS.length] }}>{i + 1}</td>
+                  <td>
+                    <input value={f.name} placeholder={`F${i + 1}`} style={{ width: '7em' }}
+                      onChange={(e) => setCdFactors(cdFactors.map((r, j) => j === i ? { ...r, name: e.target.value } : r))} />
+                  </td>
+                  <td>
+                    <select value={f.type} style={{ width: '7.5em' }}
+                      onChange={(e) => setCdFactors(cdFactors.map((r, j) => j === i ? { ...r, type: e.target.value as CustomFactorType } : r))}>
+                      <option value="continuous">连续</option>
+                      <option value="discrete">离散数值</option>
+                      <option value="categorical">分类</option>
+                    </select>
+                  </td>
+                  <td>
+                    {f.type === 'continuous' && (
+                      <>
+                        低 <input type="number" value={f.low} placeholder="0" style={{ width: '6em' }}
+                          onChange={(e) => setCdFactors(cdFactors.map((r, j) => j === i ? { ...r, low: e.target.value } : r))} />
+                        {' '}高 <input type="number" value={f.high} placeholder="100" style={{ width: '6em' }}
+                          onChange={(e) => setCdFactors(cdFactors.map((r, j) => j === i ? { ...r, high: e.target.value } : r))} />
+                        <span className="note"> → 3 点网格</span>
+                      </>
+                    )}
+                    {f.type === 'discrete' && (
+                      <input value={f.values} placeholder="1, 2, 5, 10" style={{ width: '22em' }}
+                        onChange={(e) => setCdFactors(cdFactors.map((r, j) => j === i ? { ...r, values: e.target.value } : r))} />
+                    )}
+                    {f.type === 'categorical' && (
+                      <input value={f.labels} placeholder="低, 中, 高（或 L, M, H）" style={{ width: '22em' }}
+                        onChange={(e) => setCdFactors(cdFactors.map((r, j) => j === i ? { ...r, labels: e.target.value } : r))} />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          {/* 模型项 + 运行参数 */}
+          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginTop: '0.6rem', alignItems: 'center' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.3em' }}>
+              <input type="checkbox" checked={cdInteractions}
+                onChange={(e) => setCdInteractions(e.target.checked)} />
+              二因子交互 (2FI)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.3em' }}>
+              <input type="checkbox" checked={cdQuadratic}
+                onChange={(e) => setCdQuadratic(e.target.checked)} />
+              二次项（数值因子）
+            </label>
+            <label>
+              Runs：<input type="number" min={4} max={100} value={cdRuns} data-testid="cd-runs"
+                onChange={(e) => setCdRuns(Math.max(1, Math.min(100, +e.target.value || 0)))}
+                style={{ width: '4em' }} />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.3em' }}>
+              引擎
+              <select value={cdEngine} data-testid="cd-engine"
+                onChange={(e) => setCdEngine(e.target.value as 'js' | 'r')}>
+                <option value="js">JS 坐标交换（即时）</option>
+                <option value="r">R AlgDesign（webR）</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.3em' }}>
+              <input type="checkbox" checked={cdRandomize}
+                onChange={(e) => setCdRandomize(e.target.checked)} />
+              随机化运行顺序
+            </label>
+          </div>
+          {(() => {
+            try {
+              const nf = normalizeCustomFactors(toCustomFactors(cdFactors));
+              const terms = buildTermSpecs(nf, { interactions: cdInteractions, quadratic: cdQuadratic });
+              const p = termColumnCount(nf, terms);
+              const candCount = nf.reduce((acc, f) => acc * f.levelCount, 1);
+              return (
+                <p className="hint" data-testid="cd-model-hint">
+                  模型 {terms.length} 项 / {p} 列（+ 截距）· 候选集 {candCount} 点 ·
+                  最少 {p + 1} runs{cdRuns < p + 1 ? ` —— ⚠ Runs 不足，至少 ${p + 1}` : ''}
+                </p>
+              );
+          } catch {
+            return <p className="hint" data-testid="cd-model-hint">请先填写因子（连续需低{'<'}高；离散/分类 ≥2 水平）</p>;
+          }
+          })()}
+        </div>
+      )}
+
+      {/* 参数输入（筛选/响应面） */}
+      {!isCustom && (
       <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
         {!isDsd && (
           <>
@@ -299,6 +513,17 @@ export default function DoEPanel() {
           📝 查看 R 代码
         </button>
       </div>
+      )}
+      {isCustom && (
+      <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
+        <button onClick={generate} disabled={status === 'loading'} className="demo-btn" data-testid="cd-generate">
+          {status === 'loading' ? '⏳ 生成中…' : '▶ 生成设计'}
+        </button>
+        <button onClick={() => setRCodeOpen(true)} className="demo-btn" style={{ background: 'var(--bg3, #333)' }}>
+          📝 查看 R 代码
+        </button>
+      </div>
+      )}
 
       {/* DSD 因子编辑表 */}
       {isDsd && (
@@ -383,6 +608,48 @@ export default function DoEPanel() {
               ⬇ 导出编码 CSV（−1/0/+1，供 DSD 分析）
             </button>
           )}
+          {isCustom && customDesign && (
+            <button
+              onClick={() => {
+                const blob = new Blob([customDesign.codedCsv], { type: 'text/csv;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `custom_${customDesign.factors.length}f_coded.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="demo-btn"
+              data-testid="cd-export-coded"
+              style={{ marginBottom: '0.5rem', marginLeft: '0.4rem', background: 'var(--bg3, #333)' }}
+            >
+              ⬇ 导出编码 CSV（对称编码/分类索引）
+            </button>
+          )}
+          {isCustom && customDesign && (
+            <div className="card" data-testid="cd-diagnostics" style={{ marginTop: '0.5rem', padding: '0.6rem 0.8rem' }}>
+              <strong style={{ fontSize: '0.9rem' }}>设计诊断</strong>
+              <p style={{ margin: '0.4rem 0 0.2rem' }}>
+                D-efficiency：<strong data-testid="cd-deff">
+                  {customDesign.dEff === null ? '奇异（秩亏）' : `${(customDesign.dEff * 100).toFixed(2)}%`}
+                </strong>
+                {' · '}A-efficiency：{customDesign.aEff === null ? '—' : `${(customDesign.aEff * 100).toFixed(2)}%`}
+                {' · '}引擎：{customDesign.engine === 'js' ? 'JS 坐标交换' : 'AlgDesign optFederov'}
+              </p>
+              <p className="note" style={{ margin: '0.2rem 0' }}>
+                D-eff 含截距口径 = AlgDesign des$D（导出 R 代码 des$D÷100 与此相等）。
+                100% = 正交满秩（如 2 水平全因子饱和设计）。
+              </p>
+              <p style={{ margin: '0.4rem 0 0.2rem' }} data-testid="cd-gwlp">
+                GWLP：A1={customDesign.g.a[1].toFixed(2)} · A2={customDesign.g.a[2]?.toFixed(2) ?? '—'} ·
+                A3={customDesign.g.a[3]?.toFixed(2) ?? '—'} ·
+                广义分辨率 {customDesign.g.generalizedResolution.toFixed(2)}
+              </p>
+              <p className="note" style={{ margin: '0.2rem 0' }}>
+                GWLP 按选中设计实际出现的因子水平计算（Xu &amp; Wu 2001 标准）；分辨率越高别名越少。
+              </p>
+            </div>
+          )}
           <div style={{ overflowX: 'auto', maxHeight: '400px' }}>
             <table className="modules" style={{ fontSize: '0.85rem' }}>
               <thead>
@@ -417,6 +684,13 @@ export default function DoEPanel() {
               一轮试验同时估计<strong>主效应 + 二次效应</strong>；折叠结构保证主效应与全部二因子交互严格正交。
               纯 JS 内核即时生成，不加载 webR。导出 CSV 给车间，回数据后在「分析」tab 拟合。
             </>
+          ) : isCustom ? (
+            <>
+              自定义设计（对应 JMP Custom Design 工作流）：定义因子（连续/离散数值/分类）→
+              勾选模型项（2FI/二次）→ 候选集全组合 → 最优选点。JS 引擎即时；R 引擎走 AlgDesign
+              optFederov（Federov 交换，独立实现，效率同口径可比）。生成后附 D-eff / GWLP 诊断，
+              导出 CSV 或含双轨工作流的 R 代码。
+            </>
           ) : (
             <>
               选择设计类型 → 设置因子数 / 水平数 → 点击「生成设计」→ 导出 CSV 给车间/实验室。
@@ -430,11 +704,17 @@ export default function DoEPanel() {
       <RCodeModal
         open={rCodeOpen}
         onClose={() => setRCodeOpen(false)}
-        title={isDsd
-          ? `DOE 设计 · ${dsdDesign ? dsdDesign.description : 'DSD（请先生成设计）'}`
-          : `DOE 设计 · ${describeDoEDesign(family, kind as DesignKind, params)}`}
-        code={isDsd ? (dsdDesign ? genDsdR(dsdDesign) : '# 请先点击「生成设计」') : genDoEDesignR(family, kind as DesignKind, params)}
-        filename={`doe_${family}_${kind}`}
+        title={isCustom
+          ? `DOE 设计 · ${customDesign ? customDesign.description : '自定义设计（请先生成设计）'}`
+          : isDsd
+            ? `DOE 设计 · ${dsdDesign ? dsdDesign.description : 'DSD（请先生成设计）'}`
+            : `DOE 设计 · ${describeDoEDesign(family, kind as DesignKind, params)}`}
+        code={isCustom
+          ? (customDesign ? genCustomDesignR(customDesign) : '# 请先点击「生成设计」（JS 或 R 引擎均可）')
+          : isDsd
+            ? (dsdDesign ? genDsdR(dsdDesign) : '# 请先点击「生成设计」')
+            : genDoEDesignR(family, kind as DesignKind, params)}
+        filename={isCustom ? 'custom_design' : `doe_${family}_${kind}`}
       />
     </section>
   );

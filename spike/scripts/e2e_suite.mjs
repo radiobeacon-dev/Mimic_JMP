@@ -20,6 +20,7 @@ const SCRIPTS = [
   'e2e_profiler_modal.mjs',  // Profiler 弹窗：打开 → 滑块 → 关闭
   'e2e_dsd.mjs',             // DSD：设计向导纯 JS 生成 → 编码 CSV → R 导出 → 分析面板 demo/粘贴
   'e2e_gwlp_cube.mjs',       // GWLP 字长模式表（webR 设计 + JS 内核）· 立方体图 8 顶点/12 棱/换因子
+  'e2e_custom_design.mjs',   // Custom Design：因子编辑 → JS/R 双引擎生成 → D-eff/GWLP 诊断 → CSV/R 导出
   'e2e_quality_msa.mjs',     // 质量面板：SPC · Type-1 Cg/Cgk · Gage R&R
   'e2e_attribute.mjs',       // 属性控制图：p 图变 n 阶梯限 · c 图 · 违规高亮
   'e2e_phase.mjs',           // Phase I/II 定限冻结：CL=基期值 · 漂移被抓 · 解除还原
