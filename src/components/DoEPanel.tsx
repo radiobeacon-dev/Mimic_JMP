@@ -13,9 +13,11 @@
 import { useState } from 'react';
 import { getWebR, type WebRHandle } from '../lib/webrRuntime';
 import { genDoEDesignR, describeDoEDesign, type DesignFamily, type DesignKind, type DesignParams } from '../lib/rScript';
+import { generateDsd, genDsdR, type DsdFactor, type DsdDesign } from '../lib/doe/dsd';
+import { findConferenceOrder } from '../lib/doe/conferenceMatrix';
 import RCodeModal from './RCodeModal';
 
-type ScreeningKind = 'full-factorial' | 'frf2' | 'pb' | 'dopt';
+type ScreeningKind = 'full-factorial' | 'frf2' | 'pb' | 'dopt' | 'dsd';
 type ResponseKind = 'ccd' | 'bbd';
 
 const DESIGN_FAMILIES: { id: DesignFamily; label: string; hint: string }[] = [
@@ -35,17 +37,72 @@ interface DesignResult {
   description: string;
 }
 
+interface DsdFactorRow {
+  name: string;
+  low: string;
+  mid: string;
+  high: string;
+}
+
+function toDsdFactors(rows: DsdFactorRow[]): DsdFactor[] {
+  return rows.map((r, i) => {
+    const low = r.low.trim() === '' ? undefined : Number(r.low);
+    const high = r.high.trim() === '' ? undefined : Number(r.high);
+    const mid = r.mid.trim() === '' ? undefined : Number(r.mid);
+    const bad = (v: number | undefined) => v !== undefined && !Number.isFinite(v);
+    if (bad(low) || bad(mid) || bad(high)) {
+      throw new Error(`因子 ${r.name || `F${i + 1}`} 的水平值不是有效数字`);
+    }
+    if (low !== undefined && high !== undefined && low >= high) {
+      throw new Error(`因子 ${r.name || `F${i + 1}`} 的低水平必须小于高水平`);
+    }
+    return { name: r.name.trim() || `F${i + 1}`, low, mid, high };
+  });
+}
+
+const DSD_FACTOR_COLORS = ['#5aa9ff', '#ffb454', '#6fd47a', '#e06c9f', '#b48cf2', '#4fd1c5'];
+
 export default function DoEPanel() {
   const [family, setFamily] = useState<DesignFamily>('screening');
-  const [kind, setKind] = useState<DesignKind>('frf2');
+  const [kind, setKind] = useState<DesignKind | ScreeningKind>('frf2');
   const [params, setParams] = useState<DesignParams>(INITIAL_PARAMS);
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DesignResult | null>(null);
   const [webRInfo, setWebRInfo] = useState<{ initMs: number; rlibMounted: boolean; pkgCount: number } | null>(null);
   const [rCodeOpen, setRCodeOpen] = useState(false);
+  // ---- DSD（纯 JS 内核，不走 webR）----
+  const [dsdFactors, setDsdFactors] = useState<DsdFactorRow[]>(
+    Array.from({ length: 4 }, (_, i) => ({ name: String.fromCharCode(65 + i), low: '', mid: '', high: '' })),
+  );
+  const [dsdCenter, setDsdCenter] = useState(0);
+  const [dsdRandomize, setDsdRandomize] = useState(true);
+  const [dsdDesign, setDsdDesign] = useState<DsdDesign | null>(null);
+
+  const isDsd = kind === 'dsd';
+
+  function generateDsdLocal() {
+    setStatus('loading');
+    setError(null);
+    try {
+      const factors = toDsdFactors(dsdFactors);
+      const design = generateDsd({
+        factors,
+        extraCenterPoints: dsdCenter,
+        randomize: dsdRandomize,
+      });
+      setDsdDesign(design);
+      setResult({ csv: design.csv, rows: design.runs, description: design.description });
+      setStatus('ready');
+    } catch (e) {
+      setStatus('error');
+      setDsdDesign(null);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   async function generate() {
+    if (isDsd) { generateDsdLocal(); return; }
     setStatus('loading');
     setError(null);
     try {
@@ -89,12 +146,30 @@ export default function DoEPanel() {
     URL.revokeObjectURL(url);
   }
 
+  /** DSD：按运行顺序输出编码矩阵（−1/0/+1）+ 附加列，供 DsdAnalysisPanel 回灌分析。 */
+  function exportCodedCsv() {
+    if (!dsdDesign) return;
+    const names = dsdDesign.factors.map((f) => f.name);
+    const lines = dsdDesign.runOrder.map((ri, i) =>
+      [i + 1, ...dsdDesign.coded[ri]].join(','),
+    );
+    const csv = [['Run', ...names].join(','), ...lines].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dsd_${names.length}f_coded.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   const availableKinds: { id: ScreeningKind | ResponseKind; label: string; hint: string }[] =
     family === 'screening'
       ? [
           { id: 'full-factorial', label: '全因子', hint: 'full.factorial' },
           { id: 'frf2', label: 'FrF2', hint: '部分因子 · 2 水平' },
           { id: 'pb', label: 'Plackett-Burman', hint: '主效应筛选' },
+          { id: 'dsd', label: 'DSD', hint: '确定筛选 · 3 水平 · 纯 JS' },
           { id: 'dopt', label: 'D-optimal', hint: 'AlgDesign' },
         ]
       : [
@@ -111,7 +186,7 @@ export default function DoEPanel() {
       <h2>
         DOE 设计向导{' '}
         <span className="note">
-          webR 浏览器 R · FrF2 / rsm / AlgDesign · 零联网装包
+          webR 浏览器 R · FrF2 / rsm / AlgDesign · DSD 纯 JS 内核 · 零联网装包
         </span>
       </h2>
 
@@ -163,21 +238,25 @@ export default function DoEPanel() {
 
       {/* 参数输入 */}
       <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
-        <label>
-          因子数：<input
-            type="number" min={2} max={20} value={params.factors}
-            onChange={(e) => setParams({ ...params, factors: +e.target.value })}
-            style={{ width: '4em' }}
-          />
-        </label>
-        <label>
-          水平数：<input
-            type="number" min={2} max={5} value={params.levels}
-            onChange={(e) => setParams({ ...params, levels: +e.target.value })}
-            style={{ width: '4em' }}
-          />
-        </label>
-        {(kind === 'frf2' || kind === 'pb' || kind === 'dopt') && (
+        {!isDsd && (
+          <>
+            <label>
+              因子数：<input
+                type="number" min={2} max={20} value={params.factors}
+                onChange={(e) => setParams({ ...params, factors: +e.target.value })}
+                style={{ width: '4em' }}
+              />
+            </label>
+            <label>
+              水平数：<input
+                type="number" min={2} max={5} value={params.levels}
+                onChange={(e) => setParams({ ...params, levels: +e.target.value })}
+                style={{ width: '4em' }}
+              />
+            </label>
+          </>
+        )}
+        {(!isDsd && (kind === 'frf2' || kind === 'pb' || kind === 'dopt')) && (
           <label>
             Runs：<input
               type="number" min={4} max={128} value={params.runs}
@@ -186,7 +265,7 @@ export default function DoEPanel() {
             />
           </label>
         )}
-        {family === 'response' && (
+        {family === 'response' && !isDsd && (
           <label>
             中心点数：<input
               type="number" min={0} max={10} value={params.replicates}
@@ -195,13 +274,93 @@ export default function DoEPanel() {
             />
           </label>
         )}
-        <button onClick={generate} disabled={status === 'loading'} className="demo-btn">
+        {isDsd && (
+          <>
+            <label>
+              附加中心点：<input
+                type="number" min={0} max={10} value={dsdCenter}
+                onChange={(e) => setDsdCenter(Math.max(0, Math.min(10, +e.target.value)))}
+                style={{ width: '4em' }}
+              />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.3em' }}>
+              <input
+                type="checkbox" checked={dsdRandomize}
+                onChange={(e) => setDsdRandomize(e.target.checked)}
+              />
+              随机化运行顺序
+            </label>
+          </>
+        )}
+        <button onClick={generate} disabled={status === 'loading' || (isDsd && (dsdFactors.length < 2 || dsdFactors.length > 20))} className="demo-btn">
           {status === 'loading' ? '⏳ 生成中…' : '▶ 生成设计'}
         </button>
         <button onClick={() => setRCodeOpen(true)} className="demo-btn" style={{ background: 'var(--bg3, #333)' }}>
           📝 查看 R 代码
         </button>
       </div>
+
+      {/* DSD 因子编辑表 */}
+      {isDsd && (
+        <div style={{ marginTop: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.4rem' }}>
+            <strong style={{ fontSize: '0.9rem' }}>DSD 因子（2–20 个，三水平 ±1/0 可填实际值）</strong>
+            <button
+              className="demo-btn"
+              disabled={dsdFactors.length >= 20}
+              onClick={() => setDsdFactors([...dsdFactors, { name: String.fromCharCode(65 + dsdFactors.length), low: '', mid: '', high: '' }])}
+            >＋ 添加因子</button>
+            <button
+              className="demo-btn"
+              disabled={dsdFactors.length <= 2}
+              onClick={() => setDsdFactors(dsdFactors.slice(0, -1))}
+            >－ 删除末行</button>
+          </div>
+          <table className="modules" style={{ fontSize: '0.85rem' }}>
+            <thead>
+              <tr>
+                <th style={{ width: '3em' }}>#</th>
+                <th>名称</th>
+                <th>低水平 (−1)</th>
+                <th>中水平 (0)</th>
+                <th>高水平 (+1)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dsdFactors.map((f, i) => (
+                <tr key={i}>
+                  <td style={{ color: DSD_FACTOR_COLORS[i % DSD_FACTOR_COLORS.length] }}>{i + 1}</td>
+                  <td>
+                    <input value={f.name} placeholder={`F${i + 1}`} style={{ width: '8em' }}
+                      onChange={(e) => setDsdFactors(dsdFactors.map((r, j) => j === i ? { ...r, name: e.target.value } : r))} />
+                  </td>
+                  {(['low', 'mid', 'high'] as const).map((k) => (
+                    <td key={k}>
+                      <input type="number" value={f[k]} placeholder="留空=编码值" style={{ width: '7em' }}
+                        onChange={(e) => setDsdFactors(dsdFactors.map((r, j) => j === i ? { ...r, [k]: e.target.value } : r))} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {(() => {
+            const m = dsdFactors.length;
+            try {
+              const { q, order, fakeFactors } = findConferenceOrder(m);
+              return (
+                <p className="hint">
+                  {m} 因子 → conference 阶 {order}（q={q}）
+                  {fakeFactors > 0 ? ` · 假因子删列 ${fakeFactors}` : ' · 精确匹配'}
+                  {' · '}设计 {2 * order + 1 + dsdCenter} runs
+                </p>
+              );
+            } catch {
+              return null;
+            }
+          })()}
+        </div>
+      )}
 
       {/* 错误 */}
       {error && <p className="error">生成失败：{error}</p>}
@@ -215,6 +374,15 @@ export default function DoEPanel() {
           <button onClick={exportCsv} className="demo-btn" style={{ marginBottom: '0.5rem' }}>
             ⬇ 导出 CSV
           </button>
+          {isDsd && dsdDesign && (
+            <button
+              onClick={exportCodedCsv}
+              className="demo-btn"
+              style={{ marginBottom: '0.5rem', marginLeft: '0.4rem', background: 'var(--bg3, #333)' }}
+            >
+              ⬇ 导出编码 CSV（−1/0/+1，供 DSD 分析）
+            </button>
+          )}
           <div style={{ overflowX: 'auto', maxHeight: '400px' }}>
             <table className="modules" style={{ fontSize: '0.85rem' }}>
               <thead>
@@ -243,17 +411,29 @@ export default function DoEPanel() {
 
       {!result && status === 'idle' && (
         <p className="hint" style={{ marginTop: '0.75rem' }}>
-          选择设计类型 → 设置因子数 / 水平数 → 点击「生成设计」→ 导出 CSV 给车间/实验室。
-          <br />
-          首次生成需要加载 webR 运行时（约 10-20 秒），之后复用单例。
+          {isDsd ? (
+            <>
+              DSD（Definitive Screening Design，Jones &amp; Nachtsheim 2011）：三水平筛选设计，
+              一轮试验同时估计<strong>主效应 + 二次效应</strong>；折叠结构保证主效应与全部二因子交互严格正交。
+              纯 JS 内核即时生成，不加载 webR。导出 CSV 给车间，回数据后在「分析」tab 拟合。
+            </>
+          ) : (
+            <>
+              选择设计类型 → 设置因子数 / 水平数 → 点击「生成设计」→ 导出 CSV 给车间/实验室。
+              <br />
+              首次生成需要加载 webR 运行时（约 10-20 秒），之后复用单例。
+            </>
+          )}
         </p>
       )}
 
       <RCodeModal
         open={rCodeOpen}
         onClose={() => setRCodeOpen(false)}
-        title={`DOE 设计 · ${describeDoEDesign(family, kind, params)}`}
-        code={genDoEDesignR(family, kind, params)}
+        title={isDsd
+          ? `DOE 设计 · ${dsdDesign ? dsdDesign.description : 'DSD（请先生成设计）'}`
+          : `DOE 设计 · ${describeDoEDesign(family, kind as DesignKind, params)}`}
+        code={isDsd ? (dsdDesign ? genDsdR(dsdDesign) : '# 请先点击「生成设计」') : genDoEDesignR(family, kind as DesignKind, params)}
         filename={`doe_${family}_${kind}`}
       />
     </section>

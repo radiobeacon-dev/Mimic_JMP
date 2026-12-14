@@ -17,6 +17,7 @@ import MultiResponseProfiler from './components/MultiResponseProfiler';
 import QualityPanel from './components/QualityPanel';
 import DoEPanel from './components/DoEPanel';
 import DoEAnalysis from './components/DoEAnalysis';
+import DsdAnalysisPanel from './components/DsdAnalysisPanel';
 import RsmAnalysis from './components/RsmAnalysis';
 import DesignDiagnostics from './components/DesignDiagnostics';
 import PredictPanel from './components/PredictPanel';
@@ -64,7 +65,7 @@ const TABS: { id: TabId; label: string; hint: string }[] = [
   { id: 'data', label: '数据', hint: '导入 · 清洗' },
   { id: 'analysis', label: '分析', hint: '数据表 · Y/X 分析 · Graph Builder' },
   { id: 'linked', label: '联动', hint: 'Linked Brushing' },
-  { id: 'doe', label: 'DOE', hint: '设计向导 · FrF2 · rsm' },
+  { id: 'doe', label: 'DOE', hint: '设计向导 · FrF2 · DSD · rsm' },
   { id: 'quality', label: '质量', hint: 'SPC · 能力 · MSA' },
   { id: 'predict', label: '预测', hint: 'ML · scikit-learn' },
   { id: 'timeseries', label: '时序', hint: 'ARIMA · 预测 · 诊断' },
@@ -299,6 +300,7 @@ export default function App() {
           <>
             <DoEPanel />
             <DoEAnalysis />
+            <DsdAnalysisPanel />
             <RsmAnalysis />
             <DesignDiagnostics />
           </>

@@ -461,14 +461,14 @@
     {
       "ecosystem": "rust",
       "name": "cc",
-      "version": "1.11.3",
+      "version": "1.2.67",
       "license": "MIT OR Apache-2.0",
       "licenseNormalized": "MIT OR Apache-2.0",
       "licenseClass": "mit",
       "licenseReason": "OR 表达式，可选取宽松项 MIT",
       "requiresManualReview": false,
-      "sourceUrl": "https://crates.io/crates/cc/1.11.3",
-      "cacheCrate": "~\\.cargo\\registry\\cache\\rsproxy.cn-e3de039b2554c837\\cc-1.11.3.crate"
+      "sourceUrl": "https://crates.io/crates/cc/1.2.67",
+      "cacheCrate": "~\\.cargo\\registry\\cache\\rsproxy.cn-e3de039b2554c837\\cc-1.2.67.crate"
     },
     {
       "ecosystem": "rust",
@@ -3360,7 +3360,7 @@
       "licenseReason": "OR 表达式，可选取宽松项 MIT",
       "requiresManualReview": false,
       "sourceUrl": "https://crates.io/crates/semver/1.0.28",
-      "cacheCrate": "~\\.cargo\\registry\\cache\\rsproxy.cn-e3de039b2554c837\\semver-1.0.28.crate"
+      "cacheCrate": "~\\.cargo\\registry\\cache\\index.crates.io-1949cf8c6b5b557f\\semver-1.0.28.crate"
     },
     {
       "ecosystem": "rust",
@@ -4932,7 +4932,7 @@
       "licenseReason": "OR 表达式，可选取宽松项 MIT",
       "requiresManualReview": false,
       "sourceUrl": "https://crates.io/crates/windows-link/0.2.1",
-      "cacheCrate": "~\\.cargo\\registry\\cache\\rsproxy.cn-e3de039b2554c837\\windows-link-0.2.1.crate"
+      "cacheCrate": "~\\.cargo\\registry\\cache\\index.crates.io-1949cf8c6b5b557f\\windows-link-0.2.1.crate"
     },
     {
       "ecosystem": "rust",
@@ -4992,7 +4992,7 @@
       "licenseReason": "OR 表达式，可选取宽松项 MIT",
       "requiresManualReview": false,
       "sourceUrl": "https://crates.io/crates/windows-sys/0.61.2",
-      "cacheCrate": "~\\.cargo\\registry\\cache\\rsproxy.cn-e3de039b2554c837\\windows-sys-0.61.2.crate"
+      "cacheCrate": "~\\.cargo\\registry\\cache\\index.crates.io-1949cf8c6b5b557f\\windows-sys-0.61.2.crate"
     },
     {
       "ecosystem": "rust",
