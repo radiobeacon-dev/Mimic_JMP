@@ -60,6 +60,13 @@ jobs:
           R8_STRICT: '1'
         run: node spike/scripts/verify_r8_benchmarks.mjs
 
+      # B5/B6 发布基准（AIAG Gage R&R + Montgomery 活塞环，纯 JS 内核 vs Minitab/教材发表值）。
+      # 数据随仓库分发（spike/r8-data），不依赖 WASM library；缺数据 STRICT 也 FAIL。
+      - name: Run R8 published-oracle benchmarks
+        env:
+          R8_STRICT: '1'
+        run: node spike/scripts/test_r8_published.mjs
+
       - name: Upload benchmark results
         if: always()
         uses: actions/upload-artifact@v4
