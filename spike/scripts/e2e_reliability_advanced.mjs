@@ -134,14 +134,38 @@ try {
   await page.waitForTimeout(300);
   const ssBtn = card.locator('button.demo-btn', { hasText: /计算可靠度 R/ });
   check('应力-强度按钮可用', await ssBtn.isEnabled());
+  // 打磨项：分布族选择器（auto = AICc）
+  const distSel = card.locator('[data-testid="ss-dist-label"] select');
+  check('分布族选择器存在', await distSel.isVisible());
+  check('分布族默认 auto', (await distSel.inputValue()) === 'auto');
   await ssBtn.click();
-  const ssPoll = await pollUntil(page, '可靠度 R');
+  // 轮询目标必须是「仅结果区有」的文本（'可靠度 R' 会命中按钮「计算可靠度 R」，不可作完成信号）
+  const ssPoll = await pollUntil(page, '干涉区（两密度');
   check('应力-强度完成', ssPoll.hasText > 0 || ssPoll.hasErr > 0);
   const ssErr = await card.locator('.error').count();
   check('应力-强度无报错', ssErr === 0, ssErr > 0 ? (await card.locator('.error').first().textContent()) ?? '' : '');
   if (ssErr === 0) {
     check('R 值输出', (await card.locator('text=可靠度 R').count()) > 0);
     check('干涉密度 SVG 渲染', (await card.locator('svg[aria-label="应力强度密度"]').count()) > 0);
+    // 打磨项：auto 报出实际选中的分布族；参数标签随族；有效样本口径
+    check('auto 报出分布族', (await card.locator('text=/Weibull 拟合|对数正态 拟合|正态 拟合/').count()) > 0);
+    check('有效样本口径展示', (await card.locator('text=有效样本 nS / nT').count()) > 0);
+    const ssSvg = card.locator('svg[aria-label="应力强度密度"]');
+    check('干涉图坐标轴框（rect=1）', (await ssSvg.locator('rect').count()) === 1);
+    check('干涉图两密度曲线', (await ssSvg.locator('path[stroke-width="2"]').count()) === 2);
+    check('干涉图例（HTML 行）', (await card.locator('[data-testid="ss-chart"] >> text=应力 f_S').count()) > 0);
+    // 切正态族重算（参数化路径 + 支撑积分不截断）。demo 数据全正值 → normal 必然可拟合。
+    await distSel.selectOption('normal');
+    await ssBtn.click();
+    const ssPoll2 = await pollUntil(page, '· 正态 拟合 ·');
+    check('切 normal 族重算完成', ssPoll2.hasText > 0, ssPoll2.hasErr > 0 ? (await card.locator('.error').first().textContent()) ?? '' : '');
+    if (ssPoll2.hasText > 0) {
+      check('normal 族参数标签 μ, σ', (await card.locator('text=/应力拟合 \\(μ, σ\\)/').count()) > 0);
+      // 注意：text=可靠度 R 会命中按钮「计算可靠度 R」，数值要取结果 strong
+      const rVal = card.locator('strong').filter({ hasText: /^0\.\d{3,4}/ }).first();
+      const rTxt = await rVal.textContent();
+      check('normal 族 R 仍输出', /^0\.\d{3,4}/.test((rTxt ?? '').trim()), rTxt ?? '');
+    }
   }
 
   // ── MCF / ROCOF ──

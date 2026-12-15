@@ -20,6 +20,8 @@ import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
 import { describeTable, materialize, quoteIdent } from '../lib/dataLayer';
 import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 import { getPyodide, pyLiteral } from '../lib/pyodideRuntime';
+import SsChart from './SsChart';
+import { distLabel, paramLabel, relGrade, ssGeometry } from '../lib/reliability/ssHelpers';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 const SKIP = /^(id|index|idx|batch|tool|machine|station|date|time)$/i;
@@ -52,6 +54,8 @@ export default function ReliabilityAdvancedPanel() {
   const [causeCol, setCauseCol] = useState<string>('');
   const [stressCol, setStressCol] = useState<string>('');
   const [strengthCol, setStrengthCol] = useState<string>('');
+  /** 应力-强度拟合分布族（auto = 按 AICc 从 Weibull/对数正态/正态中选） */
+  const [ssDist, setSsDist] = useState<'auto' | 'weibull' | 'lognormal' | 'normal'>('auto');
 
   const [prob, setProb] = useState<ProbResult | null>(null);
   const [mixture, setMixture] = useState<MixtureResult | null>(null);
@@ -351,39 +355,90 @@ warnings.filterwarnings("ignore")
 import numpy as np
 from scipy.optimize import minimize
 from scipy.integrate import quad
-from scipy.stats import weibull_min
+from scipy.stats import weibull_min, lognorm, norm
 
-S = np.array(${pyLiteral(S)}, dtype=float)
-T = np.array(${pyLiteral(T)}, dtype=float)
-nS, nT = len(S), len(T)
+S_raw = np.array(${pyLiteral(S)}, dtype=float)
+T_raw = np.array(${pyLiteral(T)}, dtype=float)
+model = ${JSON.stringify(ssDist)}
 
-def fit_weibull(data):
-    def neg_ll(params):
-        shape, scale = params
-        if shape <= 0 or scale <= 0: return 1e12
-        logf = np.log(shape/scale) + (shape-1)*np.log(data/scale) - (data/scale)**shape
-        return -np.sum(logf)
-    best = None
-    for x0 in ([1.5, np.median(data)], [2.5, np.median(data)], [3.0, np.mean(data)]):
-        r = minimize(neg_ll, x0, method='Nelder-Mead', options={'xatol':1e-8,'fatol':1e-8,'maxiter':20000})
-        if best is None or r.fun < best.fun: best = r
-    return best.x
+def make_family(name, data):
+    """返回 {params, nll, n, pdf, sf, ppf, support}；样本不足或退化返回 None。
+    Weibull/对数正态仅接受正值（自动过滤 data>0），正态接受全部有限值。"""
+    d = data[data > 0] if name in ("weibull", "lognormal") else data
+    if len(d) < 20: return None
+    if name == "weibull":
+        def neg_ll(p):
+            sh, sc = p
+            if sh <= 0 or sc <= 0: return 1e12
+            return -np.sum(np.log(sh/sc) + (sh-1)*np.log(d/sc) - (d/sc)**sh)
+        best = None
+        for x0 in ([1.5, np.median(d)], [2.5, np.median(d)], [3.0, np.mean(d)]):
+            rr = minimize(neg_ll, x0, method="Nelder-Mead", options={"xatol":1e-8,"fatol":1e-8,"maxiter":20000})
+            if best is None or rr.fun < best.fun: best = rr
+        sh, sc = float(best.x[0]), float(best.x[1])
+        if not (math.isfinite(sh) and math.isfinite(sc)) or sh <= 0 or sc <= 0: return None
+        return {"params":[sh,sc], "nll":float(best.fun), "n":int(len(d)),
+                "pdf":lambda x: float(weibull_min.pdf(x, sh, scale=sc)),
+                "sf":lambda x: float(weibull_min.sf(x, sh, scale=sc)),
+                "ppf":lambda q: float(weibull_min.ppf(q, sh, scale=sc)),
+                "support":(0.0, math.inf)}
+    if name == "lognormal":
+        # scipy lognorm: shape=σ(对数标准差), scale=e^μ；MLE 闭式
+        l = np.log(d)
+        mu = float(np.mean(l)); s = float(np.sqrt(np.mean((l-mu)**2)))
+        if not (math.isfinite(s) and s > 0): return None
+        sc = math.exp(mu)
+        nll = float(-np.sum(lognorm.logpdf(d, s, scale=sc)))
+        return {"params":[s,sc], "nll":nll, "n":int(len(d)),
+                "pdf":lambda x: float(lognorm.pdf(x, s, scale=sc)),
+                "sf":lambda x: float(lognorm.sf(x, s, scale=sc)),
+                "ppf":lambda q: float(lognorm.ppf(q, s, scale=sc)),
+                "support":(0.0, math.inf)}
+    mu = float(np.mean(d)); sd = float(np.std(d))
+    if not (math.isfinite(sd) and sd > 0): return None
+    nll = float(-np.sum(norm.logpdf(d, mu, sd)))
+    return {"params":[mu,sd], "nll":nll, "n":int(len(d)),
+            "pdf":lambda x: float(norm.pdf(x, mu, sd)),
+            "sf":lambda x: float(norm.sf(x, mu, sd)),
+            "ppf":lambda q: float(norm.ppf(q, mu, sd)),
+            "support":(-math.inf, math.inf)}
 
-s_hat = fit_weibull(S); t_hat = fit_weibull(T)
-def integrand_hat(s):
-    return weibull_min.pdf(s, s_hat[0], scale=s_hat[1]) * weibull_min.sf(s, t_hat[0], scale=t_hat[1])
-R_hat = quad(integrand_hat, 0, 400, limit=200)[0]
-grid = np.linspace(10, 250, 200)
-s_pdf = weibull_min.pdf(grid, s_hat[0], scale=s_hat[1])
-t_pdf = weibull_min.pdf(grid, t_hat[0], scale=t_hat[1])
-overlap = grid[(s_pdf > 0.002) & (t_pdf > 0.002)]
-interfere = {"lo": float(overlap.min()) if len(overlap) else 0.0, "hi": float(overlap.max()) if len(overlap) else 0.0}
+def aicc(f, k=2):
+    n = f["n"]
+    return 2*k + 2*f["nll"] + (2*k*(k+1)/(n-k-1) if n > k+1 else 0.0)
+
+fams = ["weibull", "lognormal", "normal"]
+fs_map = {f: make_family(f, S_raw) for f in fams}
+ft_map = {f: make_family(f, T_raw) for f in fams}
+if model == "auto":
+    cands = [f for f in fams if fs_map[f] and ft_map[f]]
+    if not cands:
+        raise ValueError("有效样本不足：Weibull/对数正态需每列 ≥20 个正值，正态需每列 ≥20 个有限值")
+    model = min(cands, key=lambda f: aicc(fs_map[f]) + aicc(ft_map[f]))
+elif not (fs_map[model] and ft_map[model]):
+    raise ValueError(model + " 族拟合样本不足（每列需 ≥20 个有效值；Weibull/对数正态仅接受正值）")
+
+F_S, F_T = fs_map[model], ft_map[model]
+# R = ∫ f_S(s)·S_T(s) ds，积分限 = 分布支撑（不再硬编码 0~400）
+R = quad(lambda s: F_S["pdf"](s) * F_T["sf"](s), F_T["support"][0], F_T["support"][1], limit=200)[0]
+if not math.isfinite(R): raise ValueError("可靠度积分不收敛，请更换分布族或检查数据")
+
+# 展示网格按分布分位数自适应（不再硬编码 linspace(10,250)）
+qq = 1e-4
+g_lo = min(F_S["ppf"](qq), F_T["ppf"](qq))
+g_hi = max(F_S["ppf"](1-qq), F_T["ppf"](1-qq))
+if not (math.isfinite(g_lo) and math.isfinite(g_hi)) or g_hi <= g_lo:
+    g_lo, g_hi = float(np.min(np.concatenate([S_raw, T_raw]))), float(np.max(np.concatenate([S_raw, T_raw])))
+grid = np.linspace(g_lo, g_hi, 200)
+s_pdf = [F_S["pdf"](float(v)) for v in grid]
+t_pdf = [F_T["pdf"](float(v)) for v in grid]
 json.dumps({
-    "sShape": float(s_hat[0]), "sScale": float(s_hat[1]),
-    "tShape": float(t_hat[0]), "tScale": float(t_hat[1]),
-    "R": float(R_hat),
+    "dist": model,
+    "sP1": F_S["params"][0], "sP2": F_S["params"][1],
+    "tP1": F_T["params"][0], "tP2": F_T["params"][1],
+    "R": float(R),
     "grid": [float(v) for v in grid], "sPdf": [float(v) for v in s_pdf], "tPdf": [float(v) for v in t_pdf],
-    "interfere": interfere, "nS": nS, "nT": nT,
+    "nS": F_S["n"], "nT": F_T["n"], "nRawS": int(len(S_raw)), "nRawT": int(len(T_raw)),
 })
 `));
       setStatus('ready');
@@ -576,6 +631,15 @@ json.dumps({
                 {numCols.filter((c) => c !== timeCol && c !== eventCol && c !== stressCol).map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }} data-testid="ss-dist-label">
+              <span className="note">分布族（auto = 按 AICc 选）</span>
+              <select value={ssDist} onChange={(e) => { setSsDist(e.target.value as typeof ssDist); setSs(null); }} className="select">
+                <option value="auto">自动（AICc）</option>
+                <option value="weibull">Weibull（需正值）</option>
+                <option value="lognormal">对数正态（需正值）</option>
+                <option value="normal">正态（可含负值）</option>
+              </select>
+            </label>
           </>
         )}
         <div style={{ display: 'flex', alignItems: 'flex-end' }}>
@@ -624,9 +688,13 @@ type CompetingResult = {
   n: number; nCauses: number; nCauseEvents: Record<string, number>;
 };
 type StressStrengthResult = {
-  sShape: number; sScale: number; tShape: number; tScale: number;
+  /** 实际使用的分布族（auto 时由 AICc 选择） */
+  dist: string;
+  /** 应力/强度分布参数（含义随族：weibull=shape,scale；lognormal=σ,e^μ；normal=μ,σ） */
+  sP1: number; sP2: number; tP1: number; tP2: number;
   R: number; grid: number[]; sPdf: number[]; tPdf: number[];
-  interfere: { lo: number; hi: number }; nS: number; nT: number;
+  /** 进入拟合的有效样本数（族可能过滤非正值，与原始行数分开报） */
+  nS: number; nT: number; nRawS: number; nRawT: number;
 };
 type McfResult = {
   tFail: number[]; mcf: number[]; nelson: number[];
@@ -810,31 +878,34 @@ function CompetingView({ r }: { r: CompetingResult }) {
 }
 
 function SsView({ r }: { r: StressStrengthResult }) {
-  const W = 460, H = 260, PAD = 36;
-  const g = r.grid, sP = r.sPdf, tP = r.tPdf;
-  const xMax = Math.max(...g) || 1, yMax = Math.max(...sP, ...tP, 1e-4) * 1.05;
-  const x = (v: number) => PAD + (v / xMax) * (W - PAD * 2);
-  const y = (v: number) => H - PAD - (v / yMax) * (H - PAD * 2);
-  const sPath = g.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(v).toFixed(1)},${y(sP[i]).toFixed(1)}`).join(' ');
-  const tPath = g.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(v).toFixed(1)},${y(tP[i]).toFixed(1)}`).join(' ');
+  const geom = ssGeometry(r.grid, r.sPdf, r.tPdf);
+  const grade = relGrade(r.R);
+  const pLabel = paramLabel(r.dist);
+  const filtered = r.nS < r.nRawS || r.nT < r.nRawT;
   return (
     <div style={{ marginTop: '0.5rem', display: 'grid', gap: '1rem' }}>
       <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.75rem' }}>
         <p className="note" style={{ margin: '0 0 0.4rem' }}>
-          应力-强度干涉 · R = P(强度 &gt; 应力)
+          应力-强度干涉 · {distLabel(r.dist)} 拟合 · R = P(强度 &gt; 应力) = ∫ f_S(s)·S_T(s) ds
         </p>
-        <Stat label="可靠度 R" value={r.R.toFixed(4)} />
-        <Stat label="应力拟合 (shape, scale)" value={`(${r.sShape.toFixed(3)}, ${r.sScale.toFixed(3)})`} />
-        <Stat label="强度拟合 (shape, scale)" value={`(${r.tShape.toFixed(3)}, ${r.tScale.toFixed(3)})`} />
-        <Stat label="干涉区" value={`[${r.interfere.lo.toFixed(1)}, ${r.interfere.hi.toFixed(1)}]`} />
-        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: 460, marginTop: '0.5rem' }} role="img" aria-label="应力强度密度">
-          <path d={sPath} stroke="var(--viz-series-1, #5aa9ff)" strokeWidth={2} fill="none" />
-          <path d={tPath} stroke="var(--viz-series-2, #ff7b72)" strokeWidth={2} fill="none" />
-          <text x={W - PAD - 60} y={H - 8} fontSize={10} fill="#888">载荷/强度</text>
-          <text x={8} y={PAD - 4} fontSize={10} fill="#888">密度</text>
-          <text x={W - PAD - 90} y={PAD + 8} fontSize={9} fill="var(--viz-series-1, #5aa9ff)">应力 f_S</text>
-          <text x={W - PAD - 90} y={PAD + 22} fontSize={9} fill="var(--viz-series-2, #ff7b72)">强度 f_T</text>
-        </svg>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '0.2rem 0' }}>
+          <span className="note">可靠度 R</span>
+          <strong style={{ fontSize: '1.25rem', color: grade.color }}>
+            {r.R.toFixed(4)}
+            <span style={{ fontSize: '0.72rem', fontWeight: 400, marginLeft: 8 }}>{grade.text}</span>
+          </strong>
+        </div>
+        <Stat label={`应力拟合 (${pLabel})`} value={`(${r.sP1.toFixed(3)}, ${r.sP2.toFixed(3)})`} />
+        <Stat label={`强度拟合 (${pLabel})`} value={`(${r.tP1.toFixed(3)}, ${r.tP2.toFixed(3)})`} />
+        <Stat
+          label="干涉区（两密度均 > 峰值 2%）"
+          value={geom.overlap.length >= 2
+            ? `[${geom.overlap[0].x.toFixed(1)}, ${geom.overlap[geom.overlap.length - 1].x.toFixed(1)}]`
+            : '无显著干涉'}
+        />
+        <Stat label="有效样本 nS / nT"
+          value={filtered ? `${r.nS} / ${r.nT}（原始 ${r.nRawS} / ${r.nRawT}，已过滤非正值）` : `${r.nS} / ${r.nT}`} />
+        <SsChart data={{ grid: r.grid, sPdf: r.sPdf, tPdf: r.tPdf }} />
       </div>
     </div>
   );
