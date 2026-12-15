@@ -17,6 +17,8 @@
 //   坑 1 加载包名带连字符（'scikit-learn'），wheel 文件名用下划线（scikit_learn-*.whl）。
 //   坑 2 Python 返回的 dict/list 是 PyProxy，不是 JS 原生对象 —— 跨边界一律在 Python 侧
 //        json.dumps，JS 侧 JSON.parse（runJson 已封装）。直接读 PyProxy 字段得 undefined。
+//        退化数据（常量列/全删失等）会让 json.dumps 吐出裸 NaN/Infinity（Python 扩展合法、
+//        JSON 非法）—— runJson 统一拦截为可读错误（QC 2026-12-15，见 runJson 注释）。
 //   坑 3 wheel 必须与 pyodide-lock.json 的 file_name 逐字一致，否则回源 CDN（违反 R11）。
 //   坑 4 不要设 `packageCacheDir`：Pyodide 会回源 CDN；不设则从 indexURL 本地取。
 
@@ -123,6 +125,12 @@ export function getPyodide(): Promise<PyodideHandle> {
       async runJson<T>(code: string) {
         const out = await py.runPythonAsync(code);
         const s = typeof out === 'string' ? out : String(out);
+        // Python json.dumps 默认允许 NaN/Infinity（扩展合法），JSON.parse 直接 SyntaxError，
+        // 面板里表现为看不懂的「unexpected token」。退化数据（常量列 / 全删失 / 不收敛）会触发。
+        // 统一在此拦成可读错误；调用方 catch 后走各自的 setStatus('error')。
+        if (/\b(?:NaN|Infinity|-Infinity)\b/.test(s)) {
+          throw new Error('模型结果包含 NaN/Infinity：数据可能退化（常量列、全删失或拟合不收敛），请更换列或数据后重试');
+        }
         return JSON.parse(s) as T;
       },
       async runVoid(code: string) {
