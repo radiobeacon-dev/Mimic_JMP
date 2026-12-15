@@ -79,6 +79,10 @@ async function runE2E() {
     await page.goto(URL, { waitUntil: 'networkidle', timeout: 30000 });
     check('页面加载（title）', (await page.title()).length > 0, `title=${await page.title()}`);
 
+    // App 现为 10 tab、默认停在 overview，须先导航到「联动」tab 才有 Vega/Linked 卡片。
+    await page.locator('[data-tab="linked"]').click();
+    await page.waitForTimeout(600);
+
     // 等待 Vega 散点图渲染（vega-embed 默认 SVG renderer）
     await page.waitForSelector('.demo-chart .vega-embed svg.marks', { timeout: 15000 }).catch(() => {});
     const svgCount = await page.locator('.demo-chart .vega-embed svg.marks').count();

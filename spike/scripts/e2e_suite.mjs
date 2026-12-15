@@ -18,6 +18,7 @@ const SCRIPTS = [
   'e2e_datatable_xlsx.mjs',  // 导入 XLSX → 数据表 排序/筛选/计算列/虚拟滚动
   'e2e_graph_builder.mjs',   // 拖拽出图 → 类型切换 → 框选联动
   'e2e_profiler_modal.mjs',  // Profiler 弹窗：打开 → 滑块 → 关闭
+  'e2e_vega_linked.mjs',     // 联动 tab：Vega-Lite 散点框选 → store → 直方图命中同步
   'e2e_dsd.mjs',             // DSD：设计向导纯 JS 生成 → 编码 CSV → R 导出 → 分析面板 demo/粘贴
   'e2e_gwlp_cube.mjs',       // GWLP 字长模式表（webR 设计 + JS 内核）· 立方体图 8 顶点/12 棱/换因子
   'e2e_custom_design.mjs',   // Custom Design：因子编辑 → JS/R 双引擎生成 → D-eff/GWLP 诊断 → CSV/R 导出
@@ -25,6 +26,13 @@ const SCRIPTS = [
   'e2e_attribute.mjs',       // 属性控制图：p 图变 n 阶梯限 · c 图 · 违规高亮
   'e2e_phase.mjs',           // Phase I/II 定限冻结：CL=基期值 · 漂移被抓 · 解除还原
   'e2e_varchart_pareto.mjs', // 变子组 X̄-R/S 阶梯限渲染 · Pareto 明细计数与模式切换
+  'e2e_predict.mjs',         // 预测 tab：sklearn 回归/分类（Pyodide）
+  'e2e_screening.mjs',       // 响应筛选：RF 重要性 + LASSO + 相关性热图
+  'e2e_model_compare.mjs',   // 模型对比：多模型 ROC/混淆矩阵 + 宏 AUC
+  'e2e_advanced_model.mjs',  // 高级建模：GP（子采样防 OOM）+ MixedLM 随机截距
+  'e2e_timeseries.mjs',      // 时序 tab：ARIMA 拟合 → 预测 → Ljung-Box 诊断
+  'e2e_reliability.mjs',     // 可靠性 tab：KM/分布拟合/Cox/ALT/优化 5 子标签
+  'e2e_reliability_advanced.mjs', // 可靠性高级：序贯抽样 · OC/ASN 曲线
 ];
 
 // 可选参数：只跑名字含该子串的脚本（如 `node e2e_suite.mjs graph`）

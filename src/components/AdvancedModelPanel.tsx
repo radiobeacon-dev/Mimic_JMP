@@ -14,6 +14,7 @@ import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
 import { describeTable, materialize, quoteIdent } from '../lib/dataLayer';
 import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 import { getPyodide, pyLiteral } from '../lib/pyodideRuntime';
+import { GP_MAX_POINTS, subsamplePair } from '../lib/gpSubsample';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 const SKIP = /^(id|index|idx|run|runs|batch|date|time|ball_id|unit)$/i;
@@ -67,6 +68,7 @@ export default function AdvancedModelPanel() {
   const [nu, setNu] = useState<number>(1.5);
 
   const [gp, setGp] = useState<GPResult | null>(null);
+  const [gpSub, setGpSub] = useState<{ total: number; used: number } | null>(null);
   const [mixed, setMixed] = useState<MixedResult | null>(null);
 
   useEffect(() => {
@@ -133,6 +135,11 @@ export default function AdvancedModelPanel() {
       const py = await getPyodide();
       if (!py.sklearnLoaded) throw new Error('scikit-learn 未就绪');
       const { x, y } = await loadPairs();
+      // 精确 GP 协方差 O(n³)（+ n_restarts 次优化），全量大表会撑爆浏览器 WASM 堆
+      // （Node 侧堆宽裕故同算法可跑）。确定性子采样到 GP 实践上限（保序、可复现）。
+      const pts = subsamplePair(x, y, GP_MAX_POINTS);
+      const xs = pts.x;
+      const ys = pts.y;
 
       const kernelDef = kernelName === 'matern'
         ? `Matern(length_scale=1.0, nu=${nu})`
@@ -146,8 +153,8 @@ import numpy as np
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, Matern, WhiteKernel
 
-x = np.array(${pyLiteral(x)}, dtype=float)
-y = np.array(${pyLiteral(y)}, dtype=float)
+x = np.array(${pyLiteral(xs)}, dtype=float)
+y = np.array(${pyLiteral(ys)}, dtype=float)
 X = x[:, None]
 
 kernel = ${kernelDef}
@@ -176,6 +183,7 @@ json.dumps({
 })
 `);
       setGp(r);
+      setGpSub({ total: x.length, used: xs.length });
       setStatus('ready');
     } catch (e) {
       setStatus('error');
@@ -343,6 +351,11 @@ json.dumps(_s(result))
               <Stat label="训练集 R² ≈ corr²" value={(gp.corrTrain ** 2).toFixed(4)} />
               <Stat label="平均预测 σ" value={gp.std.length > 0 ? (gp.std.reduce((a, b) => a + b, 0) / gp.std.length).toFixed(4) : ''} />
               <Stat label="网格点数" value={String(gp.xGrid.length)} />
+              {gpSub && gpSub.used < gpSub.total && (
+                <p className="note" style={{ margin: '0.2rem 0 0', fontSize: '0.72rem' }}>
+                  训练点等间隔子采样 {gpSub.used} / {gpSub.total}（精确 GP 为 O(n³)，浏览器内存上限保护）
+                </p>
+              )}
               <p className="note" style={{ margin: '0.4rem 0 0', fontSize: '0.72rem' }}>
                 阴影带 = 95% 预测区间（mean ± 1.96σ）
               </p>
