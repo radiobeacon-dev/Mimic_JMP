@@ -101,7 +101,28 @@ try {
     const rocSvg = card.locator('svg[aria-label="ROC 曲线"]');
     check('ROC 图渲染', await rocSvg.isVisible());
     const rocPaths = await rocSvg.locator('path').count();
-    check('ROC 曲线有 path（对角线 + 类别）', rocPaths >= 2, `path 数 ${rocPaths}`);
+    check('ROC 曲线有 path（对角线 + 阴影 + 类别）', rocPaths >= 4, `path 数 ${rocPaths}`);
+    // —— 打磨项验证 ——
+    // 轴框（唯一 rect）+ 弱化网格
+    check('ROC 坐标轴框（rect）', (await rocSvg.locator('rect').count()) === 1);
+    // 最佳工作点圆点：每曲线一个
+    const bestDots = await rocSvg.locator('[data-roc-best]').count();
+    check('ROC 最佳工作点圆点 ≥1', bestDots >= 1, `圆点 ${bestDots}`);
+    // 图例移到绘图区右侧：translate x ≥ 380（绘图区右缘 388 附近）
+    const legendTransforms = await rocSvg.locator('g[data-testid="roc-legend"] > g').evaluateAll(
+      (els) => els.map((el) => el.getAttribute('transform') || ''),
+    );
+    const legendXOk = legendTransforms.length > 0 && legendTransforms.every((t) => {
+      const m = t.match(/translate\((\d+(?:\.\d+)?),/);
+      return m && Number(m[1]) > 380;
+    });
+    check('ROC 图例在绘图区右侧（不遮挡曲线）', legendXOk, legendTransforms.slice(0, 2).join(' | '));
+    // 对角线沿线标注 + 轴标题
+    check('ROC 对角线标注', (await rocSvg.locator('text', { hasText: '随机（AUC = 0.5）' }).count()) === 1);
+    check('ROC 轴标题（FPR/TPR）', (await rocSvg.locator('text', { hasText: '特异度' }).count()) === 1
+      && (await rocSvg.locator('text', { hasText: '敏感度' }).count()) === 1);
+    // 图例含 AUC 数值行
+    check('ROC 图例含 AUC 行', (await rocSvg.locator('text', { hasText: /^AUC \d\.\d{3}$/ }).count()) >= 1);
 
     // 分类任务时应有「宏 AUC」列
     check('分类任务含宏 AUC 列', (await card.locator('th', { hasText: '宏 AUC' }).count()) > 0);

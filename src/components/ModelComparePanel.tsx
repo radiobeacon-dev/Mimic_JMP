@@ -16,6 +16,7 @@ import { getBrowserDuckDb, ensureDemoTable } from '../lib/duckdbBrowser';
 import { describeTable, materialize, quoteIdent } from '../lib/dataLayer';
 import { activeTableStore, type ActiveTableListener } from '../lib/activeTable';
 import { getPyodide, pyLiteral } from '../lib/pyodideRuntime';
+import RocChart, { type RocCurve } from './RocChart';
 
 const NUMERIC = /^(DOUBLE|REAL|INTEGER|BIGINT|SMALLINT|TINYINT|HUGEINT|FLOAT|DECIMAL|NUMERIC)/i;
 const SKIP = /^(id|index|idx|run|runs|batch|date|time|ball_id|unit)$/i;
@@ -38,15 +39,6 @@ interface CvRow {
   std: number;
   /** 分类时：宏平均 AUC（OvR） */
   auc?: number;
-}
-
-interface RocCurve {
-  /** 所属模型（二分类：每模型一条；多分类：仅首个模型每类一条）。 */
-  model: string;
-  label: string;
-  fpr: number[];
-  tpr: number[];
-  auc: number;
 }
 
 interface CompareResult {
@@ -235,29 +227,36 @@ for name, model in names.items():
         row = {"model": name, "scores": [auc_val], "mean": auc_val, "std": 0.0, "auc": auc_val}
         # 每个模型采集一条宏平均 ROC 曲线（二分类直接；多分类 OvR 宏平均插值）
         if len(classes) == 2:
-            fpr, tpr, _ = roc_curve(y, proba[:, 1], pos_label=classes[1])
+            fpr, tpr, thr = roc_curve(y, proba[:, 1], pos_label=classes[1])
             roc_out.append({"model": name, "label": name,
                             "fpr": [float(v) for v in fpr],
                             "tpr": [float(v) for v in tpr],
+                            "thr": [float(v) for v in thr],
                             "auc": float(sk_auc(fpr, tpr))})
         else:
             # OvR 宏平均：每类一条曲线在公共 fpr 网格上插值取平均
             fpr_grid = np.linspace(0.0, 1.0, 200)
             tprs = []
             aucs = []
+            thr_ints = []
             for ci, c in enumerate(classes):
                 yb = (y == c).astype(int)
-                fpr_i, tpr_i, _ = roc_curve(yb, proba[:, ci], pos_label=1)
+                fpr_i, tpr_i, thr_i = roc_curve(yb, proba[:, ci], pos_label=1)
                 tpr_i2 = np.interp(fpr_grid, fpr_i, tpr_i)
                 tpr_i2[0] = 0.0
                 tprs.append(tpr_i2)
                 aucs.append(float(sk_auc(fpr_i, tpr_i)))
+                # 宏平均曲线的阈值取各类曲线在公共 fpr 网格上插值后的均值
+                # （近似口径，仅用于展示最佳工作点参考值）。
+                thr_ints.append(np.interp(fpr_grid, fpr_i, thr_i))
             mean_tpr = np.mean(tprs, axis=0)
             mean_tpr[0] = 0.0
             mean_tpr[-1] = 1.0
+            mean_thr = np.mean(thr_ints, axis=0)
             roc_out.append({"model": name, "label": name,
                             "fpr": [float(v) for v in fpr_grid],
                             "tpr": [float(v) for v in mean_tpr],
+                            "thr": [float(v) for v in mean_thr],
                             "auc": float(np.mean(aucs))})
     else:
         # 回归任务：用 cross_validate(r2)，无 multi_class 问题。
@@ -413,7 +412,7 @@ json.dumps(_sanitize(result))
             <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.75rem', marginTop: '0.75rem' }}>
               <p className="note" style={{ margin: '0 0 0.4rem' }}>
                 ROC 曲线（每模型一条{result.task === 'classification' && result.classes && result.classes.length > 2
-                  ? ' · OvR 宏平均' : ' · 正类'} · 对角线 = 随机）
+                  ? ' · OvR 宏平均' : ' · 正类'} · 对角线 = 随机 · 圆点 = 最佳工作点，即 max(敏感度 + 特异度 − 1)）
               </p>
               <RocChart curves={result.roc} />
             </div>
@@ -421,67 +420,5 @@ json.dumps(_sanitize(result))
         </div>
       )}
     </section>
-  );
-}
-
-/** 曲线配色 fallback（--viz-series-N 未定义时兜底；与项目其他图表一致）。 */
-const SERIES_FALLBACK = ['#5aa9ff', '#ff7b72', '#61c554', '#e5c07b', '#c678dd', '#56b6c2', '#d19a66', '#98c379', '#e06c75'];
-
-/** ROC 曲线 SVG：每模型一条曲线 + 对角线 + 网格 + 刻度 + AUC 图例。 */
-function RocChart({ curves }: { curves: RocCurve[] }) {
-  const W = 420, H = 340, PAD_L = 42, PAD_R = 12, PAD_T = 16, PAD_B = 40;
-  const plotW = W - PAD_L - PAD_R;
-  const plotH = H - PAD_T - PAD_B;
-  const y = (v: number) => PAD_T + (1 - v) * plotH;
-  const x = (v: number) => PAD_L + v * plotW;
-
-  // 网格 + 刻度（0, 0.2, ..., 1.0）
-  const ticks = [0, 0.2, 0.4, 0.6, 0.8, 1.0];
-  const grid = ticks.map((t) => (
-    <g key={t}>
-      <line x1={x(t)} y1={PAD_T} x2={x(t)} y2={PAD_T + plotH} stroke="var(--border, #444)" strokeWidth={0.5} opacity={0.35} />
-      <line x1={PAD_L} y1={y(t)} x2={PAD_L + plotW} y2={y(t)} stroke="var(--border, #444)" strokeWidth={0.5} opacity={0.35} />
-      <text x={x(t)} y={PAD_T + plotH + 14} fontSize={9} fill="#888" textAnchor="middle">{t.toFixed(1)}</text>
-      <text x={PAD_L - 8} y={y(t) + 3} fontSize={9} fill="#888" textAnchor="end">{t.toFixed(1)}</text>
-    </g>
-  ));
-
-  // 对角线
-  const diag = `M${x(0)},${y(0)} L${x(1)},${y(1)}`;
-
-  // 每条模型曲线 + 曲线下 AUC 阴影
-  const paths = curves.map((c, i) => {
-    const d = c.fpr.map((f, j) => `${j === 0 ? 'M' : 'L'}${x(f).toFixed(1)},${y(c.tpr[j]).toFixed(1)}`).join(' ');
-    const color = `var(--viz-series-${(i % 9) + 1}, ${SERIES_FALLBACK[i % SERIES_FALLBACK.length]})`;
-    const area = `${d} L${x(1)},${y(0)} L${x(0)},${y(0)} Z`;
-    return { d, color, area, c };
-  });
-
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: 420 }} role="img" aria-label="ROC 曲线">
-      {grid}
-      <path d={diag} stroke="#888" strokeDasharray="4,4" fill="none" strokeWidth={1} />
-      {/* AUC 填充（半透明） */}
-      {paths.map((p, i) => (
-        <path key={`a${i}`} d={p.area} fill={p.color} opacity={0.07} stroke="none" />
-      ))}
-      {paths.map((p, i) => (
-        <path key={`c${i}`} d={p.d} stroke={p.color} strokeWidth={2} fill="none" />
-      ))}
-      {/* 坐标轴标题 */}
-      <text x={PAD_L + plotW / 2} y={H - 6} fontSize={10} fill="#888" textAnchor="middle">1 - 特异度 (FPR)</text>
-      <text x={14} y={PAD_T + plotH / 2} fontSize={10} fill="#888" textAnchor="middle" transform={`rotate(-90 14 ${PAD_T + plotH / 2})`}>敏感度 (TPR)</text>
-      {/* 图例 */}
-      <g>
-        {paths.map((p, i) => (
-          <g key={`l${i}`} transform={`translate(${PAD_L + 4}, ${PAD_T + 6 + i * 15})`}>
-            <line x1={0} y1={0} x2={18} y2={0} stroke={p.color} strokeWidth={2.5} />
-            <text x={24} y={3.5} fontSize={10} fill="#bbb">
-              {p.c.label} (AUC={p.c.auc.toFixed(3)})
-            </text>
-          </g>
-        ))}
-      </g>
-    </svg>
   );
 }
