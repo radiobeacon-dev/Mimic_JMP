@@ -34,6 +34,7 @@
 
 import { dEfficiency, aEfficiency, logAbsDet } from './linalg.ts';
 import { gwlp, type GwlpResult } from './gwlp.ts';
+import { pearsonCorrMatrix, type CorrMatrixResult } from './corrplot.ts';
 
 // ---------------------------------------------------------------------------
 // 类型定义
@@ -108,6 +109,10 @@ export interface CustomDesignResult {
   levels: number[];
   /** 无截距模型矩阵（选中设计行，最终显示顺序），p 列 */
   X: number[][];
+  /** X 的列标签（与 buildModelMatrix/termColumnLabels 顺序一致，相关性图用） */
+  xLabels: string[];
+  /** 模型项 Pearson 相关矩阵（ggDoE corrplot 数据；常数列折叠 0） */
+  corr: CorrMatrixResult;
   /** 选点引擎：js = 坐标交换（即时）；r = AlgDesign optFederov（webR） */
   engine: 'js' | 'r';
   /** D-efficiency（0..1，含截距口径 exp(logdet(Xf'Xf)/(p+1))/n = AlgDesign des$D ÷ 100） */
@@ -400,6 +405,29 @@ export function termColumnCount(factors: NormalizedCustomFactor[], terms: TermSp
   return p;
 }
 
+/**
+ * 模型矩阵列标签（与 buildModelMatrix 列顺序严格镜像，供相关性图）：
+ * 数值主效应 `A`；分类主效应哑变量 `A=lv1`…（drop-first，即跳过首水平）；
+ * 二次 `A^2`；交互 `A:B`，哑变量侧展开 `A=lv1:B=lv2`。
+ */
+export function termColumnLabels(factors: NormalizedCustomFactor[], terms: TermSpec[]): string[] {
+  const out: string[] = [];
+  const sideLabels = (f: NormalizedCustomFactor): string[] =>
+    f.type === 'categorical' ? f.catLevels!.slice(1).map((l) => `${f.name}=${l}`) : [f.name];
+  for (const t of terms) {
+    if (t.kind === 'main') {
+      out.push(...sideLabels(factors[t.a]));
+    } else if (t.kind === 'quadratic') {
+      out.push(`${factors[t.a].name}^2`);
+    } else {
+      for (const la of sideLabels(factors[t.a])) {
+        for (const lb of sideLabels(factors[t.b!])) out.push(`${la}:${lb}`);
+      }
+    }
+  }
+  return out;
+}
+
 function csvCell(v: number | string): string {
   if (typeof v === 'number') return String(Math.round(v * 1e6) / 1e6);
   if (/[",\n]/.test(v)) return '"' + v.replace(/"/g, '""') + '"';
@@ -458,6 +486,8 @@ export function assembleCustomDesign(
   const { factors, terms, p, cand } = prepareCustomDesign(opts);
   const runs = design.length;
   const Xr = buildModelMatrix(design, factors, terms).X;
+  const xLabels = termColumnLabels(factors, terms);
+  const corr = pearsonCorrMatrix(Xr, xLabels);
   const Xf = Xr.map((r) => [1, ...r]);
   const dEff = dEfficiency(Xf);
   const aEff = aEfficiency(Xr);
@@ -502,6 +532,8 @@ export function assembleCustomDesign(
     coded,
     levels: g.levels,
     X: Xr,
+    xLabels,
+    corr,
     engine,
     dEff,
     aEff,

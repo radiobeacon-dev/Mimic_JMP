@@ -22,6 +22,7 @@ import {
   type CustomFactor, type CustomFactorType, type CustomDesignResult,
 } from '../lib/doe/custom';
 import RCodeModal from './RCodeModal';
+import CorrPlot from './CorrPlot';
 
 type ScreeningKind = 'full-factorial' | 'frf2' | 'pb' | 'dopt' | 'dsd';
 type ResponseKind = 'ccd' | 'bbd';
@@ -648,6 +649,22 @@ export default function DoEPanel() {
               <p className="note" style={{ margin: '0.2rem 0' }}>
                 GWLP 按选中设计实际出现的因子水平计算（Xu &amp; Wu 2001 标准）；分辨率越高别名越少。
               </p>
+              <div style={{ marginTop: '0.5rem' }} data-testid="cd-corrplot">
+                <CorrPlot
+                  labels={customDesign.xLabels}
+                  corr={customDesign.corr}
+                  title={`模型项相关性（Pearson，${customDesign.p} 列）`}
+                />
+                <p className="note" style={{ margin: '0.1rem 0 0' }}>
+                  {customDesign.corr.worstPair
+                    ? <>最强相关：<strong>{customDesign.corr.worstPair[0]} × {customDesign.corr.worstPair[1]}</strong>（|r| = {customDesign.corr.maxOffdiag.toFixed(3)}）</>
+                    : customDesign.p > 1
+                      ? '模型项两两正交（|r| = 0，系数估计互不干扰）'
+                      : '单一模型列'}
+                  {customDesign.corr.hasConstCol ? ' · 存在常数列（如 2 水平因子的平方列），相关无定义、按 0 显示' : ''}
+                  。|r| 高 = 该项系数估计方差膨胀（VIF 高）。
+                </p>
+              </div>
             </div>
           )}
           <div style={{ overflowX: 'auto', maxHeight: '400px' }}>

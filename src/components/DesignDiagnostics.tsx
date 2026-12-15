@@ -17,6 +17,9 @@ import { useState } from 'react';
 import { getWebR } from '../lib/webrRuntime';
 import { gwlp } from '../lib/doe/gwlp';
 import type { GwlpResult } from '../lib/doe/gwlp';
+import { pearsonCorrMatrix } from '../lib/doe/corrplot';
+import type { CorrMatrixResult } from '../lib/doe/corrplot';
+import CorrPlot from './CorrPlot';
 
 interface AliasResult {
   legend: string[];
@@ -30,6 +33,9 @@ interface DiagResult {
   rows: number;
   description: string;
   gwlp?: GwlpResult;
+  /** GWLP 模式：因子列 Pearson 相关（ggDoE corrplot 对应物） */
+  corr?: CorrMatrixResult;
+  corrLabels?: string[];
 }
 
 type Status = 'idle' | 'loading' | 'ready' | 'error';
@@ -79,15 +85,18 @@ export default function DesignDiagnostics() {
 })`;
         const out = await handle.webR.evalRString(rExpr);
         const j = { csv: out };
-        const { mat } = parseCsvMatrix(j.csv);
+        const { names, mat } = parseCsvMatrix(j.csv);
         if (mat.length < 4) throw new Error('设计矩阵行数不足');
         const g = gwlp({ matrix: mat });
+        const corr = pearsonCorrMatrix(mat);
         setResult({
           alias: null,
           designCsv: j.csv,
           rows: mat.length,
           description: `FrF2 ${nr} runs / ${nf} 因子 · GWLP 广义字长模式`,
           gwlp: g,
+          corr,
+          corrLabels: names,
         });
       } else if (mode === 'alias') {
         // 别名结构：FrF2 部分因子（需 2 的幂次 runs）
@@ -252,6 +261,18 @@ export default function DesignDiagnostics() {
               <p style={{ margin: '0.4rem 0 0', fontSize: '0.74rem', color: 'var(--fg3, #888)' }}>
                 A₁…A{result.gwlp.resolution - 1} = 0 ⇔ 强度 {result.gwlp.resolution - 1}（正交性）；A₃ 起非零 = 主效应与 {result.gwlp.resolution - 1 >= 2 ? `${result.gwlp.resolution - 1} 因子交互` : '更低阶'} 的混叠总量。
                 广义分辨率 {result.gwlp.generalizedResolution.toFixed(2)}：正则设计取整数，非正则（如 PB）介于 r 与 r+1 之间，越接近 r+1 投影性质越好。
+              </p>
+            </div>
+          )}
+
+          {/* 因子相关性热图（GWLP 模式，ggDoE corrplot 对应物） */}
+          {result.corr && result.corrLabels && (
+            <div style={{ border: '1px solid var(--border, #444)', borderRadius: 6, padding: '0.5rem', marginTop: '0.5rem' }} data-testid="dd-corrplot">
+              <CorrPlot labels={result.corrLabels} corr={result.corr} title="因子相关性（Pearson，设计列）" />
+              <p style={{ margin: '0.2rem 0 0', fontSize: '0.74rem', color: 'var(--fg3, #888)' }}>
+                正交设计全白；<strong>|r| = 1 的项对即互为别名</strong>（与别名结构表的 = 一致）。
+                {result.corr.worstPair && <>当前最强：{result.corr.worstPair[0]} × {result.corr.worstPair[1]}（|r| = {result.corr.maxOffdiag.toFixed(3)}）。</>}
+                {' '}来源 = FrF2 设计的主效应列（模型矩阵相关性见「自定义设计」诊断）。
               </p>
             </div>
           )}
