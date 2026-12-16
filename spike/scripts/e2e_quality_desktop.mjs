@@ -6,7 +6,7 @@
 // 前置：窗口已用 tools/start-dev-cdp.cmd 或 tools/dev.ps1 -CDP 启动（CDP 端口 9222）。
 // 运行：node spike/scripts/e2e_quality_desktop.mjs
 import { chromium } from 'playwright-core';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -113,9 +113,9 @@ try {
   console.log('\n--- 1. 页面加载 ---');
   await page.waitForTimeout(3000);
   check('标题含 mimic-JMP', (await page.title()).includes('mimic-JMP'), await page.title());
-  // 顶部菜单应有 6 个标签页（含质量）
+  // 顶部菜单应有 10 个标签页（role="tab"，含质量；Profiler 按钮无 role 不计）
   const tabCount = await page.locator('.menu-tab[role="tab"]').count();
-  check('顶部菜单 6 个标签页（含质量）', tabCount === 6, tabCount + ' 个');
+  check('顶部菜单 10 个标签页（含质量）', tabCount === 10, tabCount + ' 个');
   await snap('01_load');
 
   // ══ 2. 导入 Type-1 数据 ════════════════════════════════════════════
@@ -220,13 +220,52 @@ try {
   check('超限点触发 WE1 违规', attrViol.includes('WE1'), attrViol.slice(0, 100));
   await snap('07_attribute');
 
+  // ══ 8. 偏倚-线性度研究（AIAG §III，B7 oracle 桌面端到端）════════════
+  console.log('\n--- 8. 偏倚-线性度研究 ---');
+  const linSrc = join(ROOT, 'spike', 'r8-data', 'linearity_aiag.csv');
+  const linCsvPath = join(tmpDir, 'qe_lin.csv');
+  writeFileSync(linCsvPath, readFileSync(linSrc, 'utf8').replace(/^\uFEFF/, ''));
+  const importMsg4 = await importCsv(linCsvPath, 'qe_lin');
+  check('线性度数据导入成功（60 行）', importMsg4.includes('60'), importMsg4 || '(空)');
+  await switchTab('quality');
+  await page.waitForTimeout(1500);
+  await switchQeSub('type1');
+  await page.waitForTimeout(1500);
+  // 线性度两个选择器的特征：首项为空 option（Type-1 测量列没有空项）
+  const lSelects = spcSection.locator('select');
+  const lCount = await lSelects.count();
+  let linRefIdx = -1, linValIdx = -1;
+  for (let i = 0; i < lCount; i++) {
+    const firstOpt = await lSelects.nth(i).locator('option').first().getAttribute('value');
+    if (firstOpt === '') {
+      if (linRefIdx < 0) linRefIdx = i; else if (linValIdx < 0) linValIdx = i;
+    }
+  }
+  check('定位到线性度两个选择器', linRefIdx >= 0 && linValIdx >= 0 && linRefIdx !== linValIdx,
+    `ref=${linRefIdx} val=${linValIdx}`);
+  await lSelects.nth(linRefIdx).selectOption('reference');
+  await lSelects.nth(linValIdx).selectOption('value');
+  await page.waitForTimeout(1800);
+  await spcSection.locator('input[placeholder="可空，PV=6σ"]').fill('2.756');
+  await page.waitForTimeout(1800);
+  check('线性度图 SVG 渲染', (await spcSection.locator('[data-testid="linearity-chart"]').count()) > 0);
+  check('95% 置信带 polygon 渲染', (await spcSection.locator('polygon[data-ling-band]').count()) > 0);
+  const linTableText = await spcSection.locator('table.stats-table').last().textContent().catch(() => '');
+  check('逐点表含 σ(样本) 列', linTableText.includes('σ(样本)'), 'table=' + linTableText.slice(0, 60));
+  check('逐点表含 %偏倚 列', linTableText.includes('%偏倚'));
+  const linBadges = (await spcSection.locator('.badge').allTextContents()).join(' | ');
+  check('%线性度 13.17 出现（B7 发表值）', linBadges.includes('13.17'), 'badges=' + linBadges.slice(0, 120));
+  check('判据 badge = 不可接受/显著', linBadges.includes('不可接受') || linBadges.includes('显著'));
+  check('置信带判据出现', linBadges.includes('置信带'), 'badges=' + linBadges.slice(0, 160));
+  await snap('08_linearity');
+
 } catch (e) {
   console.error('\n测试异常：', e.message);
   fail++;
 }
 
-// ══ 8. 运行时错误收集 ════════════════════════════════════════════════
-console.log('\n--- 8. 运行时错误 ---');
+// ══ 9. 运行时错误收集 ════════════════════════════════════════════════
+console.log('\n--- 9. 运行时错误 ---');
 check('无 pageerror / console error', errors.length === 0,
   errors.length > 0 ? errors.slice(0, 3).join(' | ') : '');
 
