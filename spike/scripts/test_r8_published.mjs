@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// R8 发布基准集（B5/B6）——「与 Minitab / 已发表结果逐位对齐」纯 JS 内核回归。
+// R8 发布基准集（B5/B6/B7）——「与 Minitab / 已发表结果逐位对齐」纯 JS 内核回归。
 //
 // 与 verify_r8_benchmarks.mjs（B1–B4，webR 链路）互补：这两组走**我们的纯 JS
 // 内核**（src/lib/qe/），对标**公开出版物数值**，不依赖 R：
@@ -25,6 +25,15 @@
 //       R̄ = 0.023 / 0.02276；UCL x̄ = 74.014 / 74.01431；LCL = 73.988 / 73.98804
 //       规格 74.000 ± 0.05 → Cp 1.70 / Cpk 1.66（教材 2 位口径）
 //
+//   B7 偏倚-线性度研究 —— AIAG MSA 4th ed. 线性示例（spcforexcel 公开复现）
+//     数据：spike/r8-data/linearity_aiag.csv（5 refs 2/4/6/8/10 × m=12，N=60，σ=2.756）
+//     Oracle（spcforexcel / Minitab「线性与偏倚研究」发表值）：
+//       Bias = 0.737 − 0.132×Ref · R² 71.43% · s 0.240
+//       SE(slope) 0.0109 / t −12.04 / p 0.000 · SE(int) 0.0725 / t 10.16
+//       Linearity 2.177 / %Linearity 13.17（= 100·|slope|，与 PV 无关）
+//       逐点 t：ref2 13.73 / ref4 0.97(p .354) / ref6 0.44(p .667) / ref8 10.14 / ref10 14.56
+//       平均偏倚 −0.0533 / t 1.729 / p 0.089（合并重复性 σ，df=59）· 显著参考值 2/8/10
+//
 // 容差约定：发布值只有 2–4 位小数 → 断言用「发布精度内一致」：
 //   两位小数发布值 → 我们的值 round 到同位数必须逐位相等（±半个末位）。
 // 数据文件缺失 → SKIP exit 0（与 verify:all 约定一致）；R8_STRICT=1 时 FAIL。
@@ -34,7 +43,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crossedGageRR } from '../../src/lib/qe/msa.ts';
+import { crossedGageRR, linearityStudy } from '../../src/lib/qe/msa.ts';
 import { xbarRChart, capability, sliceSubgroups, chartConstants } from '../../src/lib/qe/spcCore.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -166,6 +175,66 @@ console.log('=== B6: 活塞环 Phase I（Montgomery Tables 6.3/6.4 · Cp 1.70 / 
         (cap40.ppk ?? 0) < (cap40.cpk ?? 0),
         `Cpk=${cap40.cpk?.toFixed(2)} Ppk=${cap40.ppk?.toFixed(2)}`);
     }
+  }
+}
+
+// ── B7：AIAG 偏倚-线性度研究 ─────────────────────────────────────
+// 数据：spcforexcel 公开复现的 AIAG MSA 线性示例（g=5 refs 2/4/6/8/10 × m=12，
+//       N=60，过程变差 σ=2.756）。Oracle = spcforexcel / Minitab「线性与偏倚研究」
+//       发表值。全部 60 读数转录自 spike/r8-data/linearity_aiag.csv。
+// B7 数据缺失单独 SKIP（不影响 B5/B6），R8_STRICT=1 时 FAIL。
+console.log('=== B7: AIAG 偏倚-线性度研究（spcforexcel 发表值，OLS 全部单点偏倚）===');
+{
+  const LIN_CSV = join(DATA_DIR, 'linearity_aiag.csv');
+  if (!existsSync(LIN_CSV)) {
+    const msg = `[SKIP] B7 缺数据文件 ${LIN_CSV}`;
+    if (STRICT) { console.error(msg.replace('[SKIP]', '[FAIL]')); process.exit(1); }
+    console.warn(msg);
+  } else {
+    const lines = readFileSync(LIN_CSV, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+    const h = lines[0].split(',');
+    const iR = h.indexOf('reference');
+    const iV = h.indexOf('value');
+    const data = lines.slice(1).map((l) => {
+      const c = l.split(',');
+      return { reference: Number(c[iR]), value: Number(c[iV]) };
+    });
+    check('B7 数据完整：60 读数、5 参考值水平',
+      data.length === 60 && new Set(data.map((d) => d.reference)).size === 5, `${data.length} 行`);
+
+    const r = linearityStudy(data, { processSigma: 2.756 });
+    check('B7 slope = −0.132', matchPublished(r.slope, -0.132, 3), r.slope.toFixed(5));
+    check('B7 intercept = 0.737', matchPublished(r.intercept, 0.737, 3), r.intercept.toFixed(5));
+    check('B7 R² = 0.7143', matchPublished(r.rSquared, 0.7143, 4), r.rSquared.toFixed(5));
+    check('B7 残差 s = 0.240', matchPublished(r.residSd, 0.240, 3), r.residSd.toFixed(5));
+    check('B7 SE(slope) = 0.0109', matchPublished(r.seSlope, 0.0109, 4), r.seSlope.toFixed(5));
+    check('B7 t(slope) = −12.04', matchPublished(r.tSlope, -12.04, 2), r.tSlope.toFixed(3));
+    check('B7 p(slope) < 0.001', r.pSlope < 0.001, r.pSlope.toExponential(2));
+    check('B7 SE(intercept) = 0.0725', matchPublished(r.seIntercept, 0.0725, 4), r.seIntercept.toFixed(5));
+    check('B7 t(intercept) = 10.16', matchPublished(r.tIntercept, 10.16, 2), r.tIntercept.toFixed(3));
+    check('B7 PV = 6σ = 16.536', matchPublished(r.pv, 16.536, 3), String(r.pv?.toFixed(4)));
+    check('B7 %线性度 = 13.17', matchPublished(r.linearityPct, 13.17, 2), r.linearityPct.toFixed(4));
+    check('B7 判据不可接受（%线性度>10% 且斜率显著）', r.linearitySignificant === true);
+
+    // 逐水平 t/p（发表值）
+    const lv = new Map(r.levels.map((l) => [l.reference, l]));
+    const oracleT = [[2, 13.73], [4, 0.97], [6, 0.44], [8, 10.14], [10, 14.56]];
+    for (const [ref, t] of oracleT) {
+      const l = lv.get(ref);
+      check(`B7 ref=${ref}: t=${t}`, l && matchPublished(l.tStat, t, 2), l ? l.tStat.toFixed(3) : '缺失');
+    }
+    const oracleP = [[4, 0.354], [6, 0.667]];
+    for (const [ref, p] of oracleP) {
+      const l = lv.get(ref);
+      check(`B7 ref=${ref}: p=${p}`, l && matchPublished(l.pValue, p, 3), l ? l.pValue.toFixed(4) : '缺失');
+    }
+    // 平均偏倚（合并重复性 σ 口径）
+    check('B7 平均偏倚 = −0.0533', matchPublished(r.avgBias, -0.0533, 3), r.avgBias.toFixed(5));
+    check('B7 t(平均) = 1.729', matchPublished(r.tAvg, 1.729, 3), r.tAvg.toFixed(4));
+    check('B7 p(平均) = 0.089', matchPublished(r.pAvg, 0.089, 3), r.pAvg.toFixed(4));
+    check('B7 显著参考值 = 2, 8, 10',
+      r.levels.filter((l) => l.significant).map((l) => l.reference).join(', ') === '2, 8, 10',
+      r.levels.filter((l) => l.significant).map((l) => l.reference).join(', '));
   }
 }
 

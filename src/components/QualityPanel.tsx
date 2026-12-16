@@ -119,6 +119,8 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
   // ── MSA 线性度/偏倚参数（Type-1 扩展）─────────────────────────────
   const [linRefCol, setLinRefCol] = useState<string>('');
   const [linValCol, setLinValCol] = useState<string>('');
+  // 过程变差 σ（AIAG %偏倚/%线性度判据的 PV=6σ 来源，可空）
+  const [linSigma, setLinSigma] = useState<string>('');
 
   // Gage R&R 长格式原始行缓存
   const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
@@ -430,9 +432,11 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
         reference: Number(r.reference),
         value: Number(r.value),
       }));
-      return linearityStudy(data);
+      const sig = Number(linSigma);
+      const opts = Number.isFinite(sig) && sig > 0 ? { processSigma: sig } : undefined;
+      return linearityStudy(data, opts);
     } catch { return null; }
-  }, [linRows]);
+  }, [linRows, linSigma]);
 
   const grrResult = useMemo(() => {
     if (rawRows.length < 4) return null;
@@ -680,11 +684,14 @@ export default function QualityPanel(_props: { store?: SelectionStore }) {
                     <option value="">— 选择 —</option>
                     {numCols.map((c) => (<option key={c.name} value={c.name}>{c.name}</option>))}
                   </select>
+                  <label className="demo-label">过程变差 σ</label>
+                  <input className="tbl-name" value={linSigma} onChange={(e) => setLinSigma(e.target.value)} placeholder="可空，PV=6σ" style={{ width: 100 }} />
                 </div>
                 <p className="hint" style={{ marginTop: 4 }}>
-                  偏倚-线性度研究（AIAG §3）：长格式数据，每行 = {`{reference: 标准件真值, value: 测量值}`}。
-                  至少 3 个不同参考值水平（建议 ≥ 5），每水平 ≥ 2 次重复。
-                  %线性度 = 回归斜率 × 100；偏倚随参考值漂移时提示需要校准。
+                  偏倚-线性度研究（AIAG MSA §III）：长格式数据，每行 = {`{reference: 标准件真值, value: 测量值}`}。
+                  至少 3 个不同参考值水平（建议 ≥ 5），每水平 ≥ 2 次重复（样本量不足时可用增量法 / incremental study）。
+                  全部读数的单点偏倚对参考值回归（df = N−2），逐水平做 t 检验；
+                  %线性度 = |斜率| × 100（AIAG 阈值 10%）。过程变差 σ 用于 %偏倚 = 100·|bias|/6σ（可空）。
                 </p>
                 {linearResult ? (
                   <LinearityView lin={linearResult} />
@@ -1420,37 +1427,68 @@ function FishboneView({ fb }: { fb: FishboneResult }) {
   );
 }
 
-// ── MSA 线性度研究子视图（AIAG §3）────────────────────────────────
+// ── MSA 线性度研究子视图（AIAG MSA §III 完整口径）─────────────────
+
+/** p 值显示：极小值截断，避免 0.000 误导 */
+function fmtP(p: number): string {
+  if (!Number.isFinite(p)) return '—';
+  if (p < 0.0001) return '<0.0001';
+  return p.toFixed(4);
+}
 
 function LinearityView({ lin }: { lin: LinearityResult }) {
-  const W = 680, H = 220, PAD_L = 60, PAD_R = 50, PAD_T = 20, PAD_B = 50;
+  const W = 680, H = 240, PAD_L = 60, PAD_R = 50, PAD_T = 16, PAD_B = 42;
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
   const refs = lin.levels.map((l) => l.reference);
   const biases = lin.levels.map((l) => l.bias);
   const refMin = Math.min(...refs), refMax = Math.max(...refs);
-  const biasMin = Math.min(...biases, 0), biasMax = Math.max(...biases, 0);
-  const biasRange = biasMax - biasMin || 1;
+  const band = lin.band;
+  let biasMin = Math.min(...biases, 0), biasMax = Math.max(...biases, 0);
+  if (band.length > 0) {
+    biasMin = Math.min(biasMin, ...band.map((b) => b.lower));
+    biasMax = Math.max(biasMax, ...band.map((b) => b.upper));
+  }
+  const ySpan = biasMax - biasMin || 1;
   const xOf = (v: number) => PAD_L + ((v - refMin) / (refMax - refMin || 1)) * plotW;
-  const yOf = (v: number) => PAD_T + plotH - ((v - biasMin) / biasRange) * plotH;
+  const yOf = (v: number) => PAD_T + plotH - ((v - biasMin) / ySpan) * plotH;
   // 回归线两端点
-  const x1 = refMin, x2 = refMax;
-  const y1 = lin.slope * x1 + lin.intercept;
-  const y2 = lin.slope * x2 + lin.intercept;
+  const y1 = lin.slope * refMin + lin.intercept;
+  const y2 = lin.slope * refMax + lin.intercept;
+  // 95% 置信带多边形：上包络正序 + 下包络逆序
+  const bandPoints = band.length > 0
+    ? band.map((b) => `${xOf(b.x).toFixed(1)},${yOf(b.upper).toFixed(1)}`).join(' ')
+      + ' ' + band.slice().reverse().map((b) => `${xOf(b.x).toFixed(1)},${yOf(b.lower).toFixed(1)}`).join(' ')
+    : '';
+  const pctBad = lin.linearityPct > lin.pctThreshold;
   const verdict = lin.linearitySignificant
-    ? { cls: 'badge warn', label: `线性度显著（%线性度 = ${lin.slopePct.toFixed(2)}%）` }
-    : { cls: 'badge ok', label: `线性度不显著（%线性度 = ${lin.slopePct.toFixed(2)}%）` };
+    ? { cls: 'badge warn', label: `线性度${pctBad ? '不可接受' : '显著'}（%线性度 = ${lin.linearityPct.toFixed(2)}%，阈值 ${lin.pctThreshold}%；斜率 p ${fmtP(lin.pSlope)}）` }
+    : { cls: 'badge ok', label: `线性度可接受（%线性度 = ${lin.linearityPct.toFixed(2)}%，斜率 p ${fmtP(lin.pSlope)}）` };
+  const bandBadge = band.length > 0
+    ? (lin.bandContainsZero
+      ? { cls: 'badge ok', label: 'bias=0 全程落于 95% 置信带内：线性可接受' }
+      : { cls: 'badge warn', label: 'bias=0 未全程落于 95% 置信带内' })
+    : null;
 
   return (
     <div style={{ marginTop: 12 }}>
       <h3 style={{ margin: '8px 0', color: '#dbe6f5', fontSize: 14 }}>
-        偏倚-线性度研究 <span className="note">AIAG MSA §3</span>
+        偏倚-线性度研究 <span className="note">AIAG MSA §III</span>
       </h3>
-      <div className="demo-controls" style={{ marginBottom: 8 }}>
+      <div className="demo-controls" style={{ marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
         <span className={verdict.cls}>{verdict.label}</span>
-        <span className="demo-label">slope={lin.slope.toFixed(5)}</span>
-        <span className="demo-label">r²={lin.rSquared.toFixed(3)}</span>
-        <span className="demo-label">avg bias={lin.avgBias.toFixed(5)}</span>
+        {bandBadge && <span className={bandBadge.cls}>{bandBadge.label}</span>}
+      </div>
+      <div className="demo-controls" style={{ marginBottom: 4, flexWrap: 'wrap', gap: 10, fontSize: 11 }}>
+        <span className="demo-label">N={lin.nTotal}（df={lin.nTotal - 2}）</span>
+        <span className="demo-label">斜率={lin.slope.toFixed(5)} ± {lin.seSlope.toFixed(5)}（t={lin.tSlope.toFixed(2)}，p={fmtP(lin.pSlope)}）</span>
+        <span className="demo-label">截距={lin.intercept.toFixed(5)} ± {lin.seIntercept.toFixed(5)}（t={lin.tIntercept.toFixed(2)}，p={fmtP(lin.pIntercept)}）</span>
+      </div>
+      <div className="demo-controls" style={{ marginBottom: 4, flexWrap: 'wrap', gap: 10, fontSize: 11 }}>
+        <span className="demo-label">s={lin.residSd.toFixed(5)}</span>
+        <span className="demo-label">R²={lin.rSquared.toFixed(4)}</span>
+        <span className="demo-label">PV={lin.pv == null ? '—' : lin.pv.toFixed(4)}</span>
+        <span className="demo-label">平均偏倚={lin.avgBias.toFixed(5)}（t={lin.tAvg.toFixed(3)}，p={fmtP(lin.pAvg)}${lin.avgBiasPct == null ? '' : `，%偏倚=${lin.avgBiasPct.toFixed(2)}%`}）</span>
       </div>
       {lin.warnings.length > 0 && (
         <div style={{ marginBottom: 8 }}>
@@ -1459,17 +1497,20 @@ function LinearityView({ lin }: { lin: LinearityResult }) {
           ))}
         </div>
       )}
-      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
+      <svg data-testid="linearity-chart" viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', background: '#141d2d', borderRadius: 8, border: '1px solid #263041' }}>
+        {/* 95% 置信带 */}
+        {bandPoints && <polygon data-ling-band="true" points={bandPoints} fill="#5ea5e6" opacity={0.15} stroke="none" />}
         {/* 回归线 */}
-        <line x1={xOf(x1)} y1={yOf(y1)} x2={xOf(x2)} y2={yOf(y2)}
+        <line x1={xOf(refMin)} y1={yOf(y1)} x2={xOf(refMax)} y2={yOf(y2)}
           stroke="#e7a570" strokeWidth={1.5} />
         {/* 零基线（bias=0） */}
         <line x1={PAD_L} x2={W - PAD_R} y1={yOf(0)} y2={yOf(0)}
           stroke="#5a6b80" strokeDasharray="3,3" strokeWidth={1} />
-        {/* 散点 + 偏倚线 */}
+        {/* 各水平偏倚点：显著=橙，不显著=蓝 */}
         {lin.levels.map((l, i) => (
           <g key={i}>
-            <circle cx={xOf(l.reference)} cy={yOf(l.bias)} r={3.5} fill={i === 0 ? '#5ea5e6' : i === 1 ? '#9fc3ee' : '#8fc4f0'} />
+            <circle cx={xOf(l.reference)} cy={yOf(l.bias)} r={4}
+              fill={l.significant ? '#e7a570' : '#8fc4f0'} stroke="#141d2d" strokeWidth={1} />
             <text x={xOf(l.reference)} y={PAD_T + plotH + 14} fill="#8292aa" fontSize={9} textAnchor="middle">
               {l.reference.toFixed(3)}
             </text>
@@ -1478,36 +1519,50 @@ function LinearityView({ lin }: { lin: LinearityResult }) {
             </text>
           </g>
         ))}
-        {/* 参考线端标签 */}
         <text x={W - PAD_R + 2} y={PAD_T + 4} fill="#8292aa" fontSize={9}>bias</text>
-        <text x={PAD_L} y={H - 12} fill="#8292aa" fontSize={9}>reference</text>
+        <text x={PAD_L} y={H - 10} fill="#8292aa" fontSize={9}>参考值</text>
       </svg>
       <table className="stats-table" style={{ marginTop: 8 }}>
         <thead>
-          <tr><th>参考值</th><th>n</th><th>均值</th><th>偏倚</th><th>偏倚%</th></tr>
+          <tr>
+            <th>参考值</th><th>n</th><th>均值</th><th>偏倚</th><th>95% CI</th>
+            <th>σ(样本)</th><th>σ(极差)</th><th>t</th><th>p</th><th>%偏倚</th>
+          </tr>
         </thead>
         <tbody>
           {lin.levels.map((l) => (
-            <tr key={l.reference}>
+            <tr key={l.reference} style={l.significant ? { color: '#e7a570' } : undefined}>
               <td>{l.reference.toFixed(4)}</td>
               <td>{l.n}</td>
               <td>{l.mean.toFixed(4)}</td>
-              <td>{l.bias.toFixed(4)}</td>
-              <td>{l.biasPct.toFixed(3)}%</td>
+              <td>{l.bias.toFixed(4)}{l.significant ? '*' : ''}</td>
+              <td>[{(l.bias - l.ciHalf).toFixed(4)}, {(l.bias + l.ciHalf).toFixed(4)}]</td>
+              <td>{l.sd.toFixed(4)}</td>
+              <td>{l.sdRange.toFixed(4)}</td>
+              <td>{l.tStat.toFixed(2)}</td>
+              <td>{fmtP(l.pValue)}</td>
+              <td>{l.biasPct == null ? '—' : `${l.biasPct.toFixed(2)}%`}</td>
             </tr>
           ))}
           <tr className="strong">
-            <td><strong>平均偏倚</strong></td>
-            <td>{lin.levels.reduce((a, l) => a + l.n, 0)}</td>
+            <td><strong>平均</strong></td>
+            <td>{lin.nTotal}</td>
             <td>—</td>
             <td><strong>{lin.avgBias.toFixed(4)}</strong></td>
-            <td><strong>{lin.avgBiasPct.toFixed(3)}%</strong></td>
+            <td>—</td>
+            <td>—</td>
+            <td>—</td>
+            <td>{lin.tAvg.toFixed(2)}</td>
+            <td>{fmtP(lin.pAvg)}</td>
+            <td><strong>{lin.avgBiasPct == null ? '—' : `${lin.avgBiasPct.toFixed(2)}%`}</strong></td>
           </tr>
         </tbody>
       </table>
       <p className="hint" style={{ marginTop: 8, fontSize: 11 }}>
-        线性度 = 偏倚随参考值的线性回归（%线性度 = slope × 100，AIAG 阈值 5%）；
-        r² &gt; 0.8 表示线性关系可解释；偏倚 = mean − reference，偏倚% = bias/reference × 100。
+        偏倚 = 均值 − 参考值；逐水平对单点偏倚做双侧 t 检验（样本标准差法，* 表示 p&lt;0.05 显著）。
+        线性度 = 全部 N 个单点偏倚对参考值 OLS（df=N−2）；%线性度 = |斜率|×100（AIAG：Linearity=PV·|slope|，
+        % = 100·Linearity/PV），&gt;10% 判不可接受；%偏倚 = 100·|偏倚|/PV（PV=6σ 或公差，未提供则显示 —）。
+        图中阴影为回归线 95% 置信带，bias=0 全程在带内 ⟺ 线性可接受。
       </p>
     </div>
   );

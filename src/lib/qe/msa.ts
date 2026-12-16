@@ -122,10 +122,27 @@ function cgkConfidenceInterval(cgk: number, n: number, conf = 0.95): { lower: nu
 // ---------------------------------------------------------------------------
 
 /** 学生 t 分布右侧概率 P(T > t)（用不完全贝塔函数，同 stats.ts 的 betainc）。 */
-function studentTsf(t: number, df: number): number {
+export function studentTsf(t: number, df: number): number {
   if (df <= 0) return NaN;
   const x = df / (df + t * t);
   return 0.5 * betainc(df / 2, 0.5, x);
+}
+
+/**
+ * 学生 t 分位数（双侧置信用）：求 t 使 P(T > t) = pTail。
+ * 二分法（studentTsf 对 t 严格单调），区间 [0, 1e6]，60 次足够 double 精度。
+ * 校验点：tQuantile(0.025, 4) = 2.7764、(0.025, 58) = 2.0017。
+ */
+export function studentTQuantile(pTail: number, df: number): number {
+  if (!(df > 0) || !(pTail > 0) || !(pTail < 1)) return NaN;
+  let lo = 0;
+  let hi = 1e6;
+  for (let i = 0; i < 80; i++) {
+    const mid = (lo + hi) / 2;
+    if (studentTsf(mid, df) > pTail) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
 }
 
 /** 正则化不完全贝塔函数 I_x(a,b)（与 stats.ts 同算法）。 */
@@ -171,6 +188,14 @@ function betacf(a: number, b: number, x: number): number {
 // 交叉 Gage R&R
 // ---------------------------------------------------------------------------
 
+/** AIAG d₂ 表（子组容量 n → 极差法重复性 σ̂=R/d₂）。线性度逐点极差法用。 */
+const AIAG_D2: Record<number, number> = {
+  2: 1.128, 3: 1.693, 4: 2.059, 5: 2.326, 6: 2.534,
+  7: 2.704, 8: 2.847, 9: 2.970, 10: 3.078,
+  11: 3.173, 12: 3.258, 13: 3.336, 14: 3.407, 15: 3.472,
+  16: 3.532, 17: 3.588, 18: 3.640, 19: 3.689, 20: 3.735,
+  21: 3.778, 22: 3.819, 23: 3.858, 24: 3.895, 25: 3.931,
+};
 /** AIAG d2* 表（K1/K2/K3 用）；d2* 取决于取值范围个数 k。 */
 const AIAG_D2_STAR: Record<number, number> = {
   2: 1.128, 3: 1.693, 4: 2.059, 5: 2.326, 6: 2.534,
@@ -556,7 +581,7 @@ function gammap(a: number, x: number): number {
 // 偏倚研究（Bias Study）+ 线性度研究（Linearity Study）—— AIAG MSA 4th ed.
 // ---------------------------------------------------------------------------
 
-/** 单个参考值水平上的偏倚。 */
+/** 单个参考值水平上的偏倚检验（AIAG：该水平全部单点重复）。 */
 export interface BiasLevelResult {
   /** 参考值（标准件真值） */
   reference: number;
@@ -564,52 +589,106 @@ export interface BiasLevelResult {
   n: number;
   /** 观测均值 */
   mean: number;
-  /** 偏倚 = mean − reference */
+  /** 平均偏倚 = mean − reference */
   bias: number;
-  /** 该水平样本标准差 */
+  /** 样本标准差（ddof=1）→ t 检验「样本标准差法」 */
   sd: number;
-  /** 偏倚百分比 = (bias / reference) × 100 */
-  biasPct: number;
+  /** 重复性标准差（极差法）= 该水平极差 / d₂(m) —— AIAG 默认口径，UI 并列展示 */
+  sdRange: number;
+  /** 平均偏倚的标准误 = sd / √n */
+  seMean: number;
+  /** 偏倚 t 统计量 = |bias| / seMean */
+  tStat: number;
+  /** 自由度 = n − 1 */
+  df: number;
+  /** 双侧 p 值（t 分布，精确） */
+  pValue: number;
+  /** 偏倚显著（p < 0.05 → 该点偏倚 ≠ 0） */
+  significant: boolean;
+  /** %偏倚 = 100 × |bias| / PV（PV=过程变差 6σ 或公差；PV 缺 → null） */
+  biasPct: number | null;
+  /** 95% CI 半宽（bias ± t₀.₉₇₅,df × seMean） */
+  ciHalf: number;
 }
 
-/** 线性度研究结果（AIAG：偏倚对参考值的线性回归）。 */
+/** 线性度研究结果（AIAG MSA 4th ed. §III：对**全部单点偏倚**回归，非水平均值）。 */
 export interface LinearityResult {
-  /** 各参考值水平的结果（升序） */
+  /** 总测量数 N = Σmᵢ（回归样本量，df = N − 2） */
+  nTotal: number;
+  /** 各参考值水平的偏倚检验（升序） */
   levels: BiasLevelResult[];
-  /** 线性度回归斜率（bias 对 reference 的斜率，% 为 slope×100） */
+  /** 回归斜率 a（bias ~ reference，对全部 N 个单点） */
   slope: number;
-  /** 斜率百分比（%线性度 = slope×100） */
-  slopePct: number;
-  /** 截距 */
+  /** 斜率标准误 */
+  seSlope: number;
+  /** 斜率 t 统计量 */
+  tSlope: number;
+  /** 斜率双侧 p（t 分布，df = N−2） */
+  pSlope: number;
+  /** 截距 b（Bias = b + a·Reference） */
   intercept: number;
-  /** 拟合优度 r² */
+  /** 截距标准误 */
+  seIntercept: number;
+  /** 截距 t 统计量 */
+  tIntercept: number;
+  /** 截距双侧 p */
+  pIntercept: number;
+  /** 回归标准误 s = √(Σe²/(N−2))（对全部单点残差） */
+  residSd: number;
+  /** 拟合优度 R² */
   rSquared: number;
-  /** 平均偏倚（各水平偏倚均值） */
+  /** 平均偏倚（全部 N 个偏倚的均值 = 各水平等权均值当 m 相等） */
   avgBias: number;
-  /** 平均偏倚百分比 */
-  avgBiasPct: number;
-  /** 是否显著线性度（|t| 检验，p<0.05） */
+  /** 平均偏倚检验：t = |avgBias| / (sdAll/√N)，df = N − 1 */
+  tAvg: number;
+  /** 平均偏倚双侧 p */
+  pAvg: number;
+  /** %平均偏倚 = 100 × |avgBias| / PV（PV 缺 → null） */
+  avgBiasPct: number | null;
+  /** PV（过程变差）= 6×processSigma，或 USL−LSL 兜底；都没有 → null */
+  pv: number | null;
+  /** %线性度 = 100 × |slope|（AIAG：Linearity = PV·|slope|，% = 100·Linearity/PV，σ 消去） */
+  linearityPct: number;
+  /** AIAG 工程判据：%线性度 > 10% 不可接受 */
+  pctThreshold: number;
+  /** 线性度显著 = 斜率 p<0.05 或 %线性度 > 阈值 */
   linearitySignificant: boolean;
+  /** 旧字段兼容：= slope × 100（无 PV 时的判据口径，非 AIAG %线性度） */
+  slopePct: number;
+  /** 置信带：95% CI 全程含 bias=0 ⟺ 线性度可接受（AIAG 图示判据） */
+  bandContainsZero: boolean;
+  /** 置信带在参考值域上的上包络最小值 / 下包络最大值（bandContainsZero 的构成量） */
+  bandLowerMin: number;
+  bandUpperMax: number;
+  /** 置信带点序列（参考值升序，等距 201 点；不可计算时为空数组），供图形绘制 */
+  band: { x: number; yhat: number; lower: number; upper: number }[];
   /** 警告 */
   warnings: string[];
 }
 
 /**
- * 偏倚 + 线性度研究（AIAG MSA 4th ed. §3）。
+ * 偏倚 + 线性度研究（AIAG MSA 4th ed. §III 完整口径）。
  *
- * @param data 长格式读数：{ reference: number; value: number }[]。reference 是
- *             标准件真值（至少 3 个不同参考值水平），value 是重复测量。
- *             每个参考值水平建议 ≥ 5 次重复。
+ * @param data   长格式读数：{ reference, value }[]。reference = 标准件真值
+ *               （≥3 个不同水平，建议 5 个跨量程），value = 重复测量（每水平 ≥2 次）。
+ * @param opts   processSigma（首选，PV=6σ）或 usl/lsl（兜底，PV=公差）。
+ *               都不给 → %偏倚/%线性度为 null，判据退路「斜率 p<0.05 或 |slope|×100>5%」。
  *
- * 方法：
- *   1) 每个参考值水平：bias_i = mean_i − reference_i，%bias_i = bias_i/reference_i × 100；
- *   2) 线性度：以 reference 为 x、bias 为 y 做最小二乘回归 y = slope·x + intercept；
- *      %线性度 = slope × 100；r² = 拟合优度；
- *   3) 斜率显著性用 t 检验（H0: slope=0），p<0.05 判定线性度显著。
+ * 方法（与 spcforexcel / Minitab「线性与偏倚研究」同口径，R8 基准 B7 逐位钉）：
+ *   1) 每水平：bias=ȳ−ref；sd(样本法)；sdRange=R/d₂(m)（AIAG 默认极差法，并列展示）；
+ *      t=|bias|/(sd/√m)，df=m−1，双侧 p；
+ *   2) 线性度：**全部 N=Σm 个单点偏倚**对参考值 OLS（AIAG 原文口径；早期实现误用
+ *      水平均值回归 df=g−2，检验效力大幅缩水，已修正）；
+ *      斜率/截距 t 检验 df=N−2；s=√(Σe²/(N−2))；R²；
+ *      置信带 ŷ(x)±t₀.₉₇₅,N−2·s·√(1/N+(x−x̄)²/Sxx)，AIAG 图示判据 = bias=0 线
+ *      全程落于带内 ⟺ 线性可接受；
+ *   3) %线性度 = 100·|slope|·6/PV；%偏倚 = 100·|bias|/PV（PV=过程变差 6σ 或公差）。
  */
-export function linearityStudy(data: { reference: number; value: number }[]): LinearityResult {
+export function linearityStudy(
+  data: { reference: number; value: number }[],
+  opts?: { processSigma?: number; usl?: number; lsl?: number },
+): LinearityResult {
   if (data.length < 6) throw new Error('线性度研究至少需要 6 条测量记录');
-  // 按 reference 分组（保证每水平 ≥2 次）
   const byRef = new Map<number, number[]>();
   for (const d of data) {
     if (!Number.isFinite(d.reference) || !Number.isFinite(d.value)) {
@@ -621,63 +700,128 @@ export function linearityStudy(data: { reference: number; value: number }[]): Li
   const refs = [...byRef.keys()].sort((a, b) => a - b);
   if (refs.length < 3) throw new Error('线性度研究至少需要 3 个不同的参考值水平');
 
+  // PV（过程变差）：过程 σ 首选，公差兜底
+  let pv: number | null = null;
+  if (opts?.processSigma != null && Number.isFinite(opts.processSigma) && opts.processSigma > 0) {
+    pv = 6 * opts.processSigma;
+  } else if (opts?.usl != null && opts?.lsl != null
+    && Number.isFinite(opts.usl) && Number.isFinite(opts.lsl) && opts.usl > opts.lsl) {
+    pv = opts.usl - opts.lsl;
+  }
+
+  // ── 每水平偏倚检验（样本标准差法：df=m−1）───────────────────────
   const levels: BiasLevelResult[] = refs.map((ref) => {
     const vals = byRef.get(ref)!;
     if (vals.length < 2) throw new Error(`参考值 ${ref} 至少需要 2 次重复测量`);
-    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-    const sd = vals.length > 1
-      ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) * (v - mean), 0) / (vals.length - 1))
-      : 0;
-    const bias = mean - ref;
+    const m = vals.length;
+    const mu = mean(vals);
+    const sd = sampleSd(vals);
+    const rng = Math.max(...vals) - Math.min(...vals);
+    const d2 = AIAG_D2[m] ?? NaN;
+    const sdRange = Number.isFinite(d2) && d2 > 0 ? rng / d2 : 0;
+    const seMean = sd / Math.sqrt(m);
+    const bias = mu - ref;
+    const t = seMean > 0 ? Math.abs(bias) / seMean : 0;
+    const df = m - 1;
+    const p = seMean > 0 ? Math.min(1, 2 * studentTsf(t, df)) : 1;
+    const tcrit = studentTQuantile(0.025, df);
     return {
-      reference: ref,
-      n: vals.length,
-      mean,
-      bias,
-      sd,
-      biasPct: ref !== 0 ? (bias / ref) * 100 : 0,
+      reference: ref, n: m, mean: mu, bias, sd, sdRange, seMean,
+      tStat: t, df, pValue: p, significant: p < 0.05,
+      biasPct: pv != null && pv > 0 ? (100 * Math.abs(bias)) / pv : null,
+      ciHalf: tcrit * seMean,
     };
   });
 
-  // 线性回归：y = bias, x = reference（逐点，每水平均值）
-  const xs = levels.map((l) => l.reference);
-  const ys = levels.map((l) => l.bias);
+  // ── 线性度：全部 N 个单点偏倚 OLS（AIAG 原文口径）────────────────
+  const xs: number[] = [];
+  const bs: number[] = [];
+  for (const ref of refs) for (const v of byRef.get(ref)!) { xs.push(ref); bs.push(v - ref); }
   const n = xs.length;
-  const mx = xs.reduce((a, b) => a + b, 0) / n;
-  const my = ys.reduce((a, b) => a + b, 0) / n;
-  let sxy = 0, sxx = 0, syy = 0;
-  for (let i = 0; i < n; i++) {
-    sxy += (xs[i] - mx) * (ys[i] - my);
-    sxx += (xs[i] - mx) * (xs[i] - mx);
-    syy += (ys[i] - my) * (ys[i] - my);
-  }
-  const slope = sxx !== 0 ? sxy / sxx : 0;
-  const intercept = my - slope * mx;
-  const rSquared = sxx !== 0 && syy !== 0 ? (sxy * sxy) / (sxx * syy) : 0;
-  // 斜率 t 检验（H0: slope=0），回归自由度 df = n−2
-  const seSlope = sxx !== 0 && n > 2 ? Math.sqrt(Math.max(0, (syy - slope * sxy) / (n - 2)) / sxx) : 0;
-  const tStat = seSlope !== 0 ? slope / seSlope : 0;
+  const mx = mean(xs);
+  const mb = mean(bs);
+  let sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) { sxx += (xs[i] - mx) ** 2; sxy += (xs[i] - mx) * (bs[i] - mb); }
+  const slope = sxx > 0 ? sxy / sxx : 0;
+  const intercept = mb - slope * mx;
+  // 残差平方和（数值稳定：先 SSE 再 s²）
+  let sse = 0;
+  for (let i = 0; i < n; i++) { const e = bs[i] - (intercept + slope * xs[i]); sse += e * e; }
+  let sst = 0;
+  for (let i = 0; i < n; i++) sst += (bs[i] - mb) ** 2;
   const df = n - 2;
-  // 双侧 p：线性度检验严格用 t 分布，但 spcCore 无 t CDF；
-  // 用正态近似（对 df≥3 的线性度回归偏差可接受，注释标 approximate=true）
-  const pValue = 2 * (1 - normalQuantile(Math.min(0.999999, Math.abs(tStat))));
+  const residSd = df > 0 ? Math.sqrt(sse / df) : 0;
+  const rSquared = sst > 0 ? 1 - sse / sst : 0;
+  const seSlope = sxx > 0 ? residSd / Math.sqrt(sxx) : 0;
+  const tSlope = seSlope > 0 ? slope / seSlope : 0;
+  const pSlope = seSlope > 0 ? Math.min(1, 2 * studentTsf(Math.abs(tSlope), df)) : 1;
+  const seIntercept = sxx > 0 ? residSd * Math.sqrt(1 / n + (mx * mx) / sxx) : 0;
+  const tIntercept = seIntercept > 0 ? intercept / seIntercept : 0;
+  const pIntercept = seIntercept > 0 ? Math.min(1, 2 * studentTsf(Math.abs(tIntercept), df)) : 1;
 
-  const avgBias = levels.reduce((a, l) => a + l.bias, 0) / levels.length;
+  // 平均偏倚检验（AIAG/spcforexcel 口径：合并重复性 σ̂ = √(Σ(mᵢ−1)sᵢ²/(N−g))，
+  // SE = σ̂/√N，df = N−1。注意不是 N 点观测值的标准差——后者混入了系统性偏倚漂移）
+  let ssWithin = 0;
+  for (const ref of refs) {
+    const vals = byRef.get(ref)!;
+    const mu = mean(vals);
+    for (const v of vals) ssWithin += (v - mu) ** 2;
+  }
+  const dfPool = n - refs.length;
+  const sPool = dfPool > 0 ? Math.sqrt(ssWithin / dfPool) : 0;
+  const seAvg = sPool / Math.sqrt(n);
+  const tAvg = seAvg > 0 ? Math.abs(mb) / seAvg : 0;
+  const pAvg = seAvg > 0 ? Math.min(1, 2 * studentTsf(tAvg, n - 1)) : 1;
+
+  // AIAG 图示判据：bias=0 线全程落在回归线 95% 置信带内？
+  const tcrit = df > 0 ? studentTQuantile(0.025, df) : 0;
+  let bandLowerMin = Infinity;
+  let bandUpperMax = -Infinity;
+  const band: { x: number; yhat: number; lower: number; upper: number }[] = [];
+  if (df > 0 && sxx > 0 && residSd > 0) {
+    const gLo = refs[0];
+    const gHi = refs[refs.length - 1];
+    for (let i = 0; i <= 200; i++) {
+      const x0 = gLo + ((gHi - gLo) * i) / 200;
+      const half = tcrit * residSd * Math.sqrt(1 / n + (x0 - mx) ** 2 / sxx);
+      const yhat = intercept + slope * x0;
+      band.push({ x: x0, yhat, lower: yhat - half, upper: yhat + half });
+      bandLowerMin = Math.min(bandLowerMin, yhat - half);
+      bandUpperMax = Math.max(bandUpperMax, yhat + half);
+    }
+  } else {
+    bandLowerMin = -Infinity;
+    bandUpperMax = Infinity;
+  }
+  const bandContainsZero = bandLowerMin <= 0 && bandUpperMax >= 0;
+
+  const linearityPct = 100 * Math.abs(slope);
+  const pctThreshold = 10;
+  const linearitySignificant = pSlope < 0.05 || linearityPct > pctThreshold;
+
   const warnings: string[] = [];
-  if (df < 5) warnings.push(`线性度回归自由度 df=${df} < 5：参考值水平数偏少，检验效力不足（建议 ≥5 个水平）`);
-  if (rSquared < 0.8) warnings.push(`线性度拟合优度 r²=${rSquared.toFixed(3)} < 0.8：偏倚与参考值的线性关系较弱`);
-  if (Math.abs(slope * 100) > 5) warnings.push(`%线性度 = ${(slope * 100).toFixed(2)}% > 5%：存在显著线性度（偏倚随参考值漂移）`);
-  if (avgBias !== 0 && Math.abs(avgBias / (mx !== 0 ? mx : 1)) > 0.05) warnings.push('平均偏倚较大，建议校准');
+  if (df < 5) warnings.push(`线性度回归自由度 df=${df} < 5：样本量偏少，检验效力不足（建议 ≥5 水平 × ≥5 次）`);
+  if (rSquared < 0.8 && pSlope < 0.05) {
+    warnings.push(`R²=${rSquared.toFixed(3)} < 0.8 但斜率显著：偏倚随参考值变化，但线性模型解释力有限`);
+  }
+  if (linearityPct > pctThreshold) {
+    warnings.push(`%线性度 = ${linearityPct.toFixed(2)}% > ${pctThreshold}%（AIAG 判据）：线性不可接受`);
+  }
+  const sigLevels = levels.filter((l) => l.significant).map((l) => l.reference);
+  if (sigLevels.length > 0) warnings.push(`以下参考值偏倚显著（p<0.05）：${sigLevels.join(', ')}`);
+  if (pv == null) warnings.push('未提供过程变差 σ / 规格限：%偏倚不输出（AIAG 判据需要 PV=6σ 或公差；%线性度与 PV 无关仍输出）');
 
   return {
+    nTotal: n,
     levels,
-    slope,
-    slopePct: slope * 100,
-    intercept,
-    rSquared,
-    avgBias,
-    avgBiasPct: mx !== 0 ? (avgBias / mx) * 100 : 0,
-    linearitySignificant: pValue < 0.05,
+    slope, seSlope, tSlope, pSlope,
+    intercept, seIntercept, tIntercept, pIntercept,
+    residSd, rSquared,
+    avgBias: mb, tAvg, pAvg,
+    avgBiasPct: pv != null && pv > 0 ? (100 * Math.abs(mb)) / pv : null,
+    pv, linearityPct, pctThreshold,
+    linearitySignificant, slopePct: slope * 100,
+    bandContainsZero, bandLowerMin, bandUpperMax, band,
     warnings,
   };
 }

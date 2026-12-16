@@ -5,7 +5,7 @@
 // 数据：通过 DataImportPanel 导入两个 CSV（Type-1 重复测量 + Gage R&R 平衡数据）。
 // 运行：node spike/scripts/e2e_quality_msa.mjs --auto-server
 import { chromium } from 'playwright-core';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -191,6 +191,65 @@ try {
   await page.waitForTimeout(1200);
   const grrTableText2 = await qp().locator('table.stats-table').first().textContent().catch(() => '');
   check('均值极差法仍有 GRR 结果', grrTableText2.includes('GRR') && grrTableText2.includes('EV'));
+
+  // ══ 6. MSA 偏倚-线性度研究（AIAG §III，B7 oracle 端到端）══
+  console.log('\n--- 6. 偏倚-线性度研究 ---');
+  // 用 B7 发布基准数据（5 refs × 12 = 60 读数，σ=2.756，%线性度=13.17%）
+  const linSrc = join(ROOT, 'spike', 'r8-data', 'linearity_aiag.csv');
+  let linCsvPath = join(ROOT, '.workbuddy', 'tmp', 'qe_lin.csv');
+  if (existsSync(linSrc)) {
+    writeFileSync(linCsvPath, readFileSync(linSrc, 'utf8').replace(/^\uFEFF/, ''));
+    await importCsv(linCsvPath, 'qe_lin');
+    const linImportMsg = await page.locator('section', { has: page.locator('h2', { hasText: '数据导入' }) })
+      .locator('.hint.ok').textContent().catch(() => '');
+    check('线性度数据导入成功（60 行）', linImportMsg.includes('60'), linImportMsg || '(空)');
+
+    await switchTab('quality');
+    await page.waitForTimeout(1200);
+    await switchQeSub('type1');
+    await page.waitForTimeout(1200);
+    // 线性度区有独立的「参考值列 / 测量列」选择器 + 「过程变差 σ」输入
+    // type1 面板上半部是 Type-1，下半部是线性度；线性度选择器首项为空 option
+    const allSelects = qp().locator('select');
+    const selCount = await allSelects.count();
+    check('Type-1 面板含线性度选择器（≥3 个 select）', selCount >= 3, 'selects=' + selCount);
+    // 前两个 select 是 Type-1 测量列；线性度参考值/测量列在其后。
+    // 用 option 值反查：含空 option 的才是线性度选择器
+    let linRefIdx = -1, linValIdx = -1;
+    for (let i = 0; i < selCount; i++) {
+      const firstOpt = await allSelects.nth(i).locator('option').first().getAttribute('value');
+      if (firstOpt === '') {
+        if (linRefIdx < 0) linRefIdx = i; else if (linValIdx < 0) linValIdx = i;
+      }
+    }
+    check('定位到线性度两个选择器', linRefIdx >= 0 && linValIdx >= 0 && linRefIdx !== linValIdx,
+      `ref=${linRefIdx} val=${linValIdx}`);
+    await allSelects.nth(linRefIdx).selectOption('reference');
+    await allSelects.nth(linValIdx).selectOption('value');
+    await page.waitForTimeout(1500);
+    // 填过程变差 σ = 2.756
+    await qp().locator('input[placeholder="可空，PV=6σ"]').fill('2.756');
+    await page.waitForTimeout(1500);
+    // 断言：置信带 polygon + 逐点表 + %线性度判据
+    const linChart = qp().locator('[data-testid="linearity-chart"]');
+    check('线性度图 SVG 渲染', await linChart.count() > 0);
+    check('95% 置信带 polygon 渲染', await qp().locator('polygon[data-ling-band]').count() > 0);
+    // 逐点表：应出现 t / p / %偏倚 表头
+    const linTableText = await qp().locator('table.stats-table').last().textContent().catch(() => '');
+    check('逐点表含 σ(样本) 列', linTableText.includes('σ(样本)'), 'table=' + linTableText.slice(0, 60));
+    check('逐点表含 σ(极差) 列', linTableText.includes('σ(极差)'));
+    check('逐点表含 %偏倚 列', linTableText.includes('%偏倚'));
+    // %线性度 = 13.17% 出现在 badge（不可接受判据）
+    const linBadge = await qp().locator('.badge').allTextContents();
+    const badgeJoin = linBadge.join(' | ');
+    check('%线性度 13.17 出现（B7 发表值）', badgeJoin.includes('13.17'), 'badges=' + badgeJoin.slice(0, 120));
+    check('判据 badge = 不可接受', badgeJoin.includes('不可接受') || badgeJoin.includes('显著'),
+      'badges=' + badgeJoin.slice(0, 120));
+    // 置信带判据 badge
+    check('置信带判据出现', badgeJoin.includes('置信带'), 'badges=' + badgeJoin.slice(0, 160));
+  } else {
+    console.log('  (跳过：spike/r8-data/linearity_aiag.csv 不存在)');
+  }
 
 } catch (e) {
   console.error('\n测试异常：', e.message);
